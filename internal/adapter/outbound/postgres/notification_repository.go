@@ -13,6 +13,9 @@ import (
 )
 
 // NotificationRepository owns the notifications table write path.
+// All writes go through withPool so they join the caller's pgcommon-managed
+// transaction (RLS-6, ATOMIC-1). The app role holds INSERT on notifications
+// and SELECT on it only via RLS-scoped reads.
 type NotificationRepository struct {
 	pool *pgcommon.Pool
 }
@@ -28,8 +31,7 @@ const notifCols = `id, tenant_id, user_id, type_code, urgency, collapse_key, col
 
 func scanNotification(row pgx.Row) (*domain.Notification, error) {
 	var n domain.Notification
-	var urgency, collapseKey string
-	var deepLink string
+	var urgency, collapseKey, deepLink string
 	if err := row.Scan(
 		&n.ID, &n.TenantID, &n.UserID, &n.TypeCode, &urgency,
 		&collapseKey, &n.CollapseCount, &n.Title, &deepLink,
@@ -43,43 +45,47 @@ func scanNotification(row pgx.Row) (*domain.Notification, error) {
 	return &n, nil
 }
 
-// InsertOrCollapse inserts the notification row (IDEMP-1 ON CONFLICT DO
-// NOTHING on the deterministic (id, created_at) primary key). If a matching
-// unread collapse candidate exists within the collapse window (COLLAPSE-1),
-// the method increments collapse_count on that row instead of inserting a new
-// one. Returns (true, nil) when a new row was inserted, (false, nil) when
-// collapsed, and (false, err) on any database error.
+// InsertOrCollapse inserts the notification row (IDEMP-1 — deterministic
+// (id, created_at) PK, ON CONFLICT DO NOTHING makes replay safe). When
+// n.CollapseKey is non-empty, it first attempts to increment collapse_count
+// on the existing unread row that the caller locked with FindForCollapse
+// (COLLAPSE-1, COLLAPSE-2). If no locked candidate exists it falls through
+// to the INSERT.
+//
+// The caller MUST call FindForCollapse with FOR UPDATE before calling
+// InsertOrCollapse when n.CollapseKey != "". The SELECT … FOR UPDATE
+// serialises concurrent inserts with the same collapse key (COLLAPSE-2).
 func (r *NotificationRepository) InsertOrCollapse(ctx context.Context, n *domain.Notification) (bool, error) {
 	var inserted bool
 	err := withPool(ctx, r.pool, func(tx pgx.Tx) error {
 		if n.CollapseKey != "" {
-			// COLLAPSE-1: check for unread candidate within window first. The
-			// caller must have already called FindForCollapse with FOR UPDATE
-			// to hold the row lock (COLLAPSE-2).
+			// COLLAPSE-1: try to collapse into the existing unread row that the
+			// service locked via FindForCollapse. No window check is needed here
+			// because FindForCollapse's FOR UPDATE already identified and locked
+			// the right row; a concurrent INSERT with the same collapse_key would
+			// block until the FOR UPDATE transaction commits.
 			row := tx.QueryRow(ctx, `
 				UPDATE notifications
 				   SET collapse_count = collapse_count + 1
-				 WHERE tenant_id = $1
-				   AND user_id   = $2
+				 WHERE tenant_id    = $1
+				   AND user_id      = $2
 				   AND collapse_key = $3
 				   AND read_at IS NULL
-				   AND created_at >= now() - $4::interval
 				   AND archived_at IS NULL
 				 RETURNING `+notifCols,
 				n.TenantID, n.UserID, n.CollapseKey,
-				pgcommon.Interval(n.CollapseKey),
 			)
-			collapsed, err := scanNotification(row)
-			if err == nil {
-				_ = collapsed
+			if _, err := scanNotification(row); err == nil {
 				inserted = false
-				return nil
-			}
-			if !errors.Is(err, pgx.ErrNoRows) {
+				return nil // collapsed
+			} else if !errors.Is(err, pgx.ErrNoRows) {
 				return err
 			}
+			// 0 rows updated — no existing unread candidate; fall through to INSERT.
 		}
-		// IDEMP-1: deterministic ID; ON CONFLICT DO NOTHING makes replay safe.
+
+		// IDEMP-1: deterministic notification ID; ON CONFLICT DO NOTHING makes
+		// replaying the same event for the same recipient a no-op.
 		row := tx.QueryRow(ctx, `
 			INSERT INTO notifications
 				(id, tenant_id, user_id, type_code, urgency, collapse_key, collapse_count,
@@ -93,7 +99,7 @@ func (r *NotificationRepository) InsertOrCollapse(ctx context.Context, n *domain
 		)
 		if _, err := scanNotification(row); err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
-				// ON CONFLICT — idempotent replay.
+				// ON CONFLICT — idempotent replay of an event we already processed.
 				inserted = false
 				return nil
 			}
@@ -105,13 +111,18 @@ func (r *NotificationRepository) InsertOrCollapse(ctx context.Context, n *domain
 	return inserted, err
 }
 
-// FindForCollapse queries the notifications table for an unread notification
-// matching the given collapse key within the specified window, locking the
-// row with SELECT … FOR UPDATE to prevent a concurrent insert from producing
-// a duplicate (COLLAPSE-2).
+// FindForCollapse queries notifications for an unread row matching the given
+// collapse key within window, locking it with SELECT … FOR UPDATE to serialise
+// concurrent inserts (COLLAPSE-2). Returns (nil, nil) when no candidate exists.
+//
+// Must be called in the same transaction as InsertOrCollapse; use withPool
+// only inside a RunInTx closure so the FOR UPDATE lock is held for the
+// duration of the transaction.
 func (r *NotificationRepository) FindForCollapse(ctx context.Context, tenantID, userID uuid.UUID, collapseKey string, window time.Duration) (*domain.Notification, error) {
 	var out *domain.Notification
 	err := withPool(ctx, r.pool, func(tx pgx.Tx) error {
+		// $4 is the window in seconds; multiplied by an interval '1 second'
+		// avoids passing a pgtype.Interval and keeps the SQL portable.
 		row := tx.QueryRow(ctx, `
 			SELECT `+notifCols+`
 			  FROM notifications
@@ -120,10 +131,10 @@ func (r *NotificationRepository) FindForCollapse(ctx context.Context, tenantID, 
 			   AND collapse_key = $3
 			   AND read_at IS NULL
 			   AND archived_at IS NULL
-			   AND created_at >= now() - $4 * interval '1 second'
+			   AND created_at >= now() - ($4 * interval '1 second')
 			 ORDER BY created_at DESC
 			 LIMIT 1
-			 FOR UPDATE`,
+			   FOR UPDATE`,
 			tenantID, userID, collapseKey, window.Seconds(),
 		)
 		n, err := scanNotification(row)

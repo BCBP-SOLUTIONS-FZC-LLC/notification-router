@@ -10,6 +10,7 @@ import (
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/notification-router/internal/core/domain"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/notification-router/internal/core/port"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/notification-router/pkg/requestctx"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-events/v2/pkg/events"
 	"github.com/google/uuid"
 )
@@ -81,6 +82,20 @@ func New(cfg Config) *RouterService {
 // Returns domain.ErrDedup when the event was already processed — callers
 // must ack without retrying. Any other error triggers SQS redelivery.
 func (s *RouterService) ProcessEvent(ctx context.Context, consumer string, env events.Envelope[json.RawMessage]) error {
+	// Resolve the tenant BEFORE RunInTx so requestctx.WithTenant can call
+	// pgcommon.WithGUCSet, which the pool's GUCProvider (pgcommon.GUCSetFromContext)
+	// reads at transaction checkout to issue SET LOCAL app.tenant_id = <id> (RLS-6).
+	// Without this, pgcommon.GUCSetFromContext finds no GUC value and the
+	// notifications / notification_deliveries RLS policy blocks all INSERTs.
+	tenantID, err := resolveTenantID(env)
+	if err != nil {
+		if s.log != nil {
+			s.log.Warn("event missing tenant_id — acking as no-op", map[string]any{"event_id": env.ID, "event_type": env.Type})
+		}
+		return nil
+	}
+	ctx = requestctx.WithTenant(ctx, tenantID)
+
 	return s.txRunner.RunInTx(ctx, func(txCtx context.Context) error {
 		// DEDUP-1: inbox claim is the first write in every consuming transaction.
 		claimed, err := s.inbox.Process(txCtx, env.ID, consumer)
@@ -90,22 +105,14 @@ func (s *RouterService) ProcessEvent(ctx context.Context, consumer string, env e
 		if !claimed {
 			return domain.ErrDedup
 		}
-		return s.process(txCtx, env)
+		return s.process(txCtx, tenantID, env)
 	})
 }
 
-// process runs the core pipeline after the dedup claim.
-func (s *RouterService) process(ctx context.Context, env events.Envelope[json.RawMessage]) error {
-	// 1. Resolve tenant ID from the envelope extension.
-	tenantID, err := resolveTenantID(env)
-	if err != nil {
-		if s.log != nil {
-			s.log.Warn("event missing tenant_id — acking as no-op", map[string]any{"event_id": env.ID, "event_type": env.Type})
-		}
-		return nil
-	}
-
-	// 2. Load tenant settings + status (cached at notif:tenant:<id>).
+// process runs the core pipeline after the dedup claim. tenantID is already
+// resolved and the GUC is already set in ctx by ProcessEvent.
+func (s *RouterService) process(ctx context.Context, tenantID uuid.UUID, env events.Envelope[json.RawMessage]) error {
+	// 1. Load tenant settings + status (cached at notif:tenant:<id>).
 	settings, err := s.settings.GetTenantSettings(ctx, tenantID)
 	if err != nil {
 		return fmt.Errorf("get tenant settings: %w", err)
@@ -219,10 +226,9 @@ func (s *RouterService) writeRecipient(ctx context.Context, tenantID uuid.UUID, 
 		n.ArchivedAt = &t
 	}
 
-	// Bind RLS GUC for this tenant (RLS-6).
-	tenantCtx := port.WithTenant(ctx, tenantID)
-
-	inserted, err := s.notifRepo.InsertOrCollapse(tenantCtx, n)
+	// ctx already carries the tenant GUC (set by requestctx.WithTenant in
+	// ProcessEvent before RunInTx) — no per-recipient rebind needed (RLS-6).
+	inserted, err := s.notifRepo.InsertOrCollapse(ctx, n)
 	if err != nil {
 		return fmt.Errorf("insert notification: %w", err)
 	}
@@ -232,23 +238,23 @@ func (s *RouterService) writeRecipient(ctx context.Context, tenantID uuid.UUID, 
 	}
 
 	// Resolve delivery targets and write delivery rows.
-	deliveries, err := s.buildDeliveries(tenantCtx, tenantID, r, rule, n, settings)
+	deliveries, err := s.buildDeliveries(ctx, tenantID, r, rule, n, settings)
 	if err != nil {
 		return err
 	}
 	if len(deliveries) > 0 {
-		if err := s.delivRepo.InsertBatch(tenantCtx, deliveries); err != nil {
+		if err := s.delivRepo.InsertBatch(ctx, deliveries); err != nil {
 			return fmt.Errorf("insert deliveries: %w", err)
 		}
 	}
 
 	// Enqueue NotificationCreated (OUTBOX-2: ordered by tenant/notification).
-	pub, ok := port.EventPublisherFromContext(tenantCtx)
+	pub, ok := port.EventPublisherFromContext(ctx)
 	if !ok {
 		return errors.New("no EventPublisher in context")
 	}
 	orderKey := tenantID.String() + "/" + notifID.String()
-	if err := pub.EnqueueOrdered(tenantCtx, domain.DomainEvent{
+	if err := pub.EnqueueOrdered(ctx, domain.DomainEvent{
 		Type:     domain.EventTypeNotificationCreated,
 		TenantID: tenantID,
 		Data: domain.NotificationCreatedPayload{
@@ -275,7 +281,7 @@ func (s *RouterService) writeRecipient(ctx context.Context, tenantID uuid.UUID, 
 		if eventType == "" {
 			continue
 		}
-		if err := pub.EnqueueOrdered(tenantCtx, domain.DomainEvent{
+		if err := pub.EnqueueOrdered(ctx, domain.DomainEvent{
 			Type:     eventType,
 			TenantID: tenantID,
 			Data: domain.DeliveryRequestedPayload{

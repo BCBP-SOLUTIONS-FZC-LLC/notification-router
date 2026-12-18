@@ -185,9 +185,12 @@ func main() {
 		log.Warn("postgres config warning", map[string]any{"key": w.Key, "reason": w.Reason})
 	}
 	pgCfg.DSN = pgadapter.DSNFromEnv()
-	// pgcommon.GUCSetFromContext reads port.TenantFromContext on every pool
-	// checkout and issues SET LOCAL app.tenant_id = <id>, which is
-	// transaction-scoped and cannot leak across PgBouncer backends (RLS-6).
+	// pgcommon.GUCSetFromContext reads the GUC settings stored by
+	// requestctx.WithTenant (via pgcommon.WithGUCSet) and issues
+	// SET LOCAL app.tenant_id = <id> at transaction start — transaction-
+	// scoped, cannot leak across PgBouncer backends (RLS-6).
+	// pkg/requestctx.WithTenant is called in the service layer before
+	// TxRunner.RunInTx so the GUC is set at pool checkout.
 	pgCfg.GUCProvider = pgcommon.GUCSetFromContext
 	pgCfg.Logger = pgadapter.NewLoggerAdapter(log)
 	// db.query spans export through the TracerProvider
@@ -323,7 +326,7 @@ func main() {
 		DelivRepo: delivRepo,
 		Settings:  settingsRepo,
 		Suppr:     supprRepo,
-		Targets:   nil, // TODO: wire pgadapter.NewTargetResolver(pool)
+		Targets:   pgadapter.NewTargetResolver(pool),
 		Cache:     cache,
 		IAM:       nil, // TODO: wire iamclient.New(log)
 		UserProf:  nil, // TODO: wire uprofclient.New(log)
