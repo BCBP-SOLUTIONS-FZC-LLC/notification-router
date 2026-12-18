@@ -24,6 +24,14 @@ const (
 	glueHeaderSize         = 18
 )
 
+// glueSchemaClient is the subset of *glue.Client used by GlueCodec, extracted
+// as an interface so unit tests can substitute a fake without spinning up a
+// real AWS Glue endpoint. The concrete type is *glue.Client in production;
+// NewGlueCodec accepts the concrete type and stores it as this interface.
+type glueSchemaClient interface {
+	GetSchemaByDefinition(ctx context.Context, params *glue.GetSchemaByDefinitionInput, optFns ...func(*glue.Options)) (*glue.GetSchemaByDefinitionOutput, error)
+}
+
 // GlueCodec implements platform-events' events.Codec directly. It is
 // injected per-topic via events.WithCodec at the SNS-publish step (see
 // cmd/router/main.go's buildTopicPublisher), not at outbox-enqueue time:
@@ -41,7 +49,7 @@ const (
 // two registries — one per SNS topic. Construct one per topic with the schema
 // names belonging to that topic.
 type GlueCodec struct {
-	client       *glue.Client
+	client       glueSchemaClient
 	registryName string
 	schemas      fs.FS
 	mu           sync.RWMutex
@@ -53,12 +61,14 @@ var _ events.Codec = (*GlueCodec)(nil)
 // NewGlueCodec creates a GlueCodec and resolves, for each name in
 // schemaNames, the Glue schema version whose definition matches this
 // binary's embedded schema file. Fails fast at startup if any definition
-// isn't registered (and AVAILABLE) in registryName.
+// isn't registered (and AVAILABLE) in registryName. client must be a
+// non-nil *glue.Client; it is accepted as the concrete type to keep the
+// public API stable and stored as the internal glueSchemaClient interface.
 func NewGlueCodec(ctx context.Context, client *glue.Client, registryName string, schemaNames []string) (*GlueCodec, error) {
 	return newGlueCodecFromFS(ctx, client, registryName, schemaNames, schemasFS)
 }
 
-func newGlueCodecFromFS(ctx context.Context, client *glue.Client, registryName string, schemaNames []string, schemas fs.FS) (*GlueCodec, error) {
+func newGlueCodecFromFS(ctx context.Context, client glueSchemaClient, registryName string, schemaNames []string, schemas fs.FS) (*GlueCodec, error) {
 	c := &GlueCodec{
 		client:       client,
 		registryName: registryName,

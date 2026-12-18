@@ -3,6 +3,7 @@ package port
 import (
 	"context"
 	"log/slog"
+	"sync/atomic"
 )
 
 // Logger is the structured logging port used throughout the notification-router
@@ -25,14 +26,30 @@ type Logger interface {
 // context the OTel tracer has already populated, so the OTel import stays in
 // cmd/ and not in this package. The nil zero value is safe — *Context log
 // variants simply omit the trace_id field.
-var traceExtractorFn func(context.Context) string
+// traceExtractorPtr stores the traceExtractorFn as a pointer so it can be
+// read and written atomically, making SetTraceExtractor / traceExtractorFn
+// reads safe for concurrent use in tests (and in production during graceful
+// shutdown). The zero value (nil pointer) means no extractor is installed.
+var traceExtractorPtr atomic.Pointer[func(context.Context) string]
+
+// traceExtractorFn reads the current extractor without a race.
+func traceExtractorFn(ctx context.Context) string {
+	if p := traceExtractorPtr.Load(); p != nil {
+		return (*p)(ctx)
+	}
+	return ""
+}
 
 // SetTraceExtractor installs the function used by all SlogStyleLogger
 // instances to enrich *Context log calls with a trace_id field. Call once from
-// cmd/router/main.go after gincommon.InitTracingWithConfig. Not safe for
-// concurrent use after the first log call.
+// cmd/router/main.go after gincommon.InitTracingWithConfig. Safe for concurrent
+// use; the update is atomic.
 func SetTraceExtractor(fn func(context.Context) string) {
-	traceExtractorFn = fn
+	if fn == nil {
+		traceExtractorPtr.Store(nil)
+	} else {
+		traceExtractorPtr.Store(&fn)
+	}
 }
 
 // SlogStyleLogger adapts a Logger to log/slog's call conventions — both the
@@ -82,7 +99,7 @@ func (s SlogStyleLogger) ErrorContext(ctx context.Context, msg string, args ...a
 }
 
 func (s SlogStyleLogger) log4(ctx context.Context, level slog.Level, msg string, args []any, withCtx bool) {
-	if withCtx && traceExtractorFn != nil {
+	if withCtx {
 		if id := traceExtractorFn(ctx); id != "" {
 			args = append(append([]any{}, args...), "trace_id", id)
 		}

@@ -142,7 +142,9 @@ func (s *RouterService) process(ctx context.Context, tenantID uuid.UUID, env eve
 	// 4. Resolve recipients based on the catalog rule.
 	recipients, catalog, err := s.resolveRecipients(ctx, tenantID, env)
 	if err != nil {
-		if errors.Is(err, domain.ErrNoRule) {
+		// ErrNoRule: no catalog rule for this event type → ack as no-op.
+		// ErrUserGate: all recipients inactive → ack as no-op per domain.ErrUserGate doc.
+		if errors.Is(err, domain.ErrNoRule) || errors.Is(err, domain.ErrUserGate) {
 			return nil
 		}
 		return err

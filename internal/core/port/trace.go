@@ -1,6 +1,9 @@
 package port
 
-import "context"
+import (
+	"context"
+	"sync/atomic"
+)
 
 // SpanContext holds the OTel trace and span IDs of the active span as plain
 // hex strings. Outbound adapters that need to stamp correlation IDs on
@@ -12,27 +15,29 @@ type SpanContext struct {
 	SpanID  string // 16-hex span ID; empty when no active span
 }
 
-// spanContextExtractorFn is installed once at startup by the composition
-// root via SetSpanContextExtractor. nil is safe: SpanContextFromContext
-// returns a zero SpanContext.
-var spanContextExtractorFn func(context.Context) SpanContext
+// spanContextExtractorPtr stores the extractor atomically so concurrent reads
+// and writes (e.g. during tests) are safe.
+var spanContextExtractorPtr atomic.Pointer[func(context.Context) SpanContext]
 
 // SetSpanContextExtractor installs the OTel span-context extractor. Call
 // once from cmd/router/main.go after gincommon.InitTracingWithConfig has
-// installed the global tracer provider. Not safe for concurrent use after
-// the first event-publisher call.
+// installed the global tracer provider. Safe for concurrent use.
 func SetSpanContextExtractor(fn func(context.Context) SpanContext) {
-	spanContextExtractorFn = fn
+	if fn == nil {
+		spanContextExtractorPtr.Store(nil)
+	} else {
+		spanContextExtractorPtr.Store(&fn)
+	}
 }
 
 // SpanContextFromContext returns the active OTel span context for ctx as
 // plain strings. Returns a zero SpanContext when no extractor is installed
 // or when there is no active span.
 func SpanContextFromContext(ctx context.Context) SpanContext {
-	if spanContextExtractorFn == nil {
-		return SpanContext{}
+	if p := spanContextExtractorPtr.Load(); p != nil {
+		return (*p)(ctx)
 	}
-	return spanContextExtractorFn(ctx)
+	return SpanContext{}
 }
 
 // ConsumerSpanFunc wraps one SQS message handler invocation in a trace span.
@@ -47,14 +52,18 @@ func SpanContextFromContext(ctx context.Context) SpanContext {
 // internal adapters.
 type ConsumerSpanFunc func(ctx context.Context, name, queue string, link SpanContext) (context.Context, func(error))
 
-// consumerSpanFn is the installed implementation; nil when unset (tests).
-var consumerSpanFn ConsumerSpanFunc
+// consumerSpanPtr stores the ConsumerSpanFunc atomically.
+var consumerSpanPtr atomic.Pointer[ConsumerSpanFunc]
 
 // SetConsumerSpanFunc installs the OTel span wrapper for SQS consumer
 // handlers. Call once from cmd/router/main.go after
-// gincommon.InitTracingWithConfig.
+// gincommon.InitTracingWithConfig. Safe for concurrent use.
 func SetConsumerSpanFunc(fn ConsumerSpanFunc) {
-	consumerSpanFn = fn
+	if fn == nil {
+		consumerSpanPtr.Store(nil)
+	} else {
+		consumerSpanPtr.Store(&fn)
+	}
 }
 
 // WrapConsumerSpan starts a trace span for one SQS handler invocation and
@@ -62,8 +71,8 @@ func SetConsumerSpanFunc(fn ConsumerSpanFunc) {
 // ConsumerSpanFunc is installed (tests), ctx is returned unchanged and end
 // is a no-op.
 func WrapConsumerSpan(ctx context.Context, name, queue string, link SpanContext) (context.Context, func(error)) {
-	if consumerSpanFn == nil {
-		return ctx, func(error) {}
+	if p := consumerSpanPtr.Load(); p != nil {
+		return (*p)(ctx, name, queue, link)
 	}
-	return consumerSpanFn(ctx, name, queue, link)
+	return ctx, func(error) {}
 }

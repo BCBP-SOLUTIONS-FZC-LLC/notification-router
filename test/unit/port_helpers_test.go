@@ -194,7 +194,6 @@ func TestWithEventPublisher_OverrideReplacesValue(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 func TestSetTraceExtractor_NilExtractorIsSafe(t *testing.T) {
-	t.Parallel()
 
 	// Install nil — subsequent SlogStyleLogger calls must not panic.
 	port.SetTraceExtractor(nil)
@@ -213,7 +212,6 @@ func TestSetTraceExtractor_NilExtractorIsSafe(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 func TestWrapConsumerSpan_NilFuncReturnsUnchangedCtxAndNoop(t *testing.T) {
-	t.Parallel()
 
 	port.SetConsumerSpanFunc(nil)
 
@@ -227,7 +225,6 @@ func TestWrapConsumerSpan_NilFuncReturnsUnchangedCtxAndNoop(t *testing.T) {
 }
 
 func TestWrapConsumerSpan_InstalledFuncIsCalled(t *testing.T) {
-	t.Parallel()
 
 	called := false
 	port.SetConsumerSpanFunc(func(ctx context.Context, name, queue string, link port.SpanContext) (context.Context, func(error)) {
@@ -249,7 +246,6 @@ func TestWrapConsumerSpan_InstalledFuncIsCalled(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 func TestSpanContextFromContext_NilExtractorReturnsZero(t *testing.T) {
-	t.Parallel()
 
 	port.SetSpanContextExtractor(nil)
 
@@ -260,7 +256,6 @@ func TestSpanContextFromContext_NilExtractorReturnsZero(t *testing.T) {
 }
 
 func TestSpanContextFromContext_InstalledExtractorIsCalled(t *testing.T) {
-	t.Parallel()
 
 	want := port.SpanContext{TraceID: "aabbccdd" + strings.Repeat("0", 24), SpanID: "1122334455667788"}
 	port.SetSpanContextExtractor(func(_ context.Context) port.SpanContext {
