@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+# Local commit gates: formatting, lint. No swagger check (notification-router has no HTTP server).
+set -euo pipefail
+
+echo "[pre-commit] running tidy..."
+make tidy
+
+echo "[pre-commit] running fmt-check..."
+make fmt-check
+
+echo "[pre-commit] running lint..."
+make lint

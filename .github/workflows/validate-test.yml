@@ -1,0 +1,102 @@
+name: Validate — Test Gate
+
+on:
+  workflow_call:
+    inputs:
+      ref:
+        description: "Git ref to check out (SHA, branch, or tag)"
+        required: false
+        type: string
+        default: ""
+    outputs:
+      pct:
+        description: "Test coverage percentage"
+        value: ${{ jobs.test.outputs.pct }}
+    secrets:
+      GO_PRIVATE_TOKEN:
+        required: true
+
+env:
+  GO_VERSION: "1.26"
+
+jobs:
+  test:
+    name: Test (unit + postgres + integration, race, coverage)
+    runs-on: ubuntu-latest
+    outputs:
+      pct: ${{ steps.coverage-gate.outputs.pct }}
+
+    env:
+      TESTCONTAINERS_RYUK_DISABLED: "true"
+      TEST_POSTGRES_PARALLEL: "4"
+      GONOSUMCHECK: "github.com/BCBP-SOLUTIONS-FZC-LLC/*"
+      GOFLAGS: "-mod=mod"
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+          fetch-depth: 0
+
+      - name: Set up Go
+        uses: actions/setup-go@v7.0.0
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: true
+
+      - name: Configure private module access
+        run: |
+          git config --global url."https://x-access-token:${{ secrets.GO_PRIVATE_TOKEN }}@github.com/".insteadOf "https://github.com/"
+          go env -w GONOSUMCHECK="github.com/BCBP-SOLUTIONS-FZC-LLC/*"
+          go env -w GOFLAGS="-mod=mod"
+
+      - name: Run test-ci (unit + postgres + integration, race + coverage)
+        run: make test-ci
+
+      - name: Coverage gate (threshold 97%)
+        id: coverage-gate
+        run: bash .github/scripts/coverage-gate.sh
+
+      - name: Upload coverage artifact
+        uses: actions/upload-artifact@v7.0.1
+        if: always()
+        with:
+          name: coverage-report
+          path: |
+            coverage.out
+            coverage.html
+          retention-days: 14
+
+      - name: Schema verify (all embedded schemas AVAILABLE in Glue)
+        run: make schema-verify
+
+  arch-lint:
+    name: Architecture lint
+    runs-on: ubuntu-latest
+
+    env:
+      GONOSUMCHECK: "github.com/BCBP-SOLUTIONS-FZC-LLC/*"
+      GOFLAGS: "-mod=mod"
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+          fetch-depth: 0
+
+      - name: Set up Go
+        uses: actions/setup-go@v7.0.0
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: true
+
+      - name: Configure private module access
+        run: |
+          git config --global url."https://x-access-token:${{ secrets.GO_PRIVATE_TOKEN }}@github.com/".insteadOf "https://github.com/"
+          go env -w GONOSUMCHECK="github.com/BCBP-SOLUTIONS-FZC-LLC/*"
+          go env -w GOFLAGS="-mod=mod"
+
+      - name: Run arch-lint
+        run: make arch-lint

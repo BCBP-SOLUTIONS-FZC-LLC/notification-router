@@ -1,0 +1,167 @@
+name: Validate quality (reusable)
+
+on:
+  workflow_call:
+    inputs:
+      ref:
+        description: "Git ref to check out (branch, tag, or SHA)"
+        type: string
+        required: false
+        default: ""
+    secrets:
+      GO_PRIVATE_TOKEN:
+        description: "GitHub PAT for private module access"
+        required: true
+
+env:
+  GO_VERSION: "1.26"
+
+jobs:
+  validate-quality:
+    name: Validate quality
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Check out code
+        uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+          fetch-depth: 0
+
+      - name: Set up Go
+        uses: actions/setup-go@v7.0.0
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: true
+
+      - name: Configure private module access
+        env:
+          GO_PRIVATE_TOKEN: ${{ secrets.GO_PRIVATE_TOKEN }}
+        run: |
+          git config --global url."https://x-access-token:${GO_PRIVATE_TOKEN}@github.com/BCBP-SOLUTIONS-FZC-LLC/".insteadOf "https://github.com/BCBP-SOLUTIONS-FZC-LLC/"
+          echo "GOPRIVATE=github.com/BCBP-SOLUTIONS-FZC-LLC/*" >> "$GITHUB_ENV"
+          echo "GONOSUMDB=github.com/BCBP-SOLUTIONS-FZC-LLC/*" >> "$GITHUB_ENV"
+
+      # ------------------------------------------------------------------
+      # Format / tidy / vet
+      # ------------------------------------------------------------------
+
+      - name: Format check (gofmt)
+        run: |
+          unformatted=$(gofmt -l . 2>/dev/null)
+          if [ -n "$unformatted" ]; then
+            echo "FAIL: unformatted files:"
+            echo "$unformatted"
+            exit 1
+          fi
+          echo "gofmt: all files formatted"
+
+      - name: Tidy check (go mod tidy)
+        run: |
+          go mod tidy
+          git diff --exit-code go.mod go.sum || {
+            echo "FAIL: go.mod/go.sum are not tidy — run 'make tidy' locally."
+            exit 1
+          }
+
+      - name: go vet
+        run: |
+          go vet ./...
+          go vet -tags=integration ./...
+
+      # ------------------------------------------------------------------
+      # Lint
+      # ------------------------------------------------------------------
+
+      - name: golangci-lint
+        run: |
+          go tool golangci-lint run ./...
+          go tool golangci-lint run --build-tags=integration ./...
+
+      - name: go-arch-lint
+        run: bash .github/scripts/arch-lint.sh
+
+      # ------------------------------------------------------------------
+      # Vulnerability check
+      # ------------------------------------------------------------------
+
+      - name: vuln-check (govulncheck)
+        run: go run golang.org/x/vuln/cmd/govulncheck@latest ./internal/... ./pkg/...
+
+      # ------------------------------------------------------------------
+      # Invariant: RLS-6 — no session-scoped SET app.tenant_id
+      # ------------------------------------------------------------------
+
+      - name: Check for session-scoped SET app.tenant_id (RLS-6)
+        run: |
+          if grep -rn --include="*.go" --include="*.sql" \
+            -E '\bSET\s+("?app\.tenant_id"?)\s*=' \
+            cmd/ internal/ | grep -v 'SET LOCAL' | grep -v 'set_config'; then
+            echo "ERROR: session-scoped SET app.tenant_id found — violates RLS-6."
+            echo "       Use pgcommon.WithGUCSet / requestctx.WithTenant."
+            exit 1
+          fi
+          echo "RLS-6: no session-scoped SET app.tenant_id found. OK."
+
+      # ------------------------------------------------------------------
+      # Invariant: OUTBOX-1 — outbox.Enqueue* only in eventbus/publisher.go
+      # ------------------------------------------------------------------
+
+      - name: Check outbox.Enqueue* only in eventbus/publisher.go (OUTBOX-1)
+        run: bash .github/scripts/check-outbox-access.sh
+
+      # ------------------------------------------------------------------
+      # Events platform isolation — no raw SNS/SQS SDK in internal/pkg
+      # ------------------------------------------------------------------
+
+      - name: Check events platform isolation (events-bypass)
+        run: bash .github/scripts/check-forbidden-events-bypass.sh
+
+      - name: Check events platform standard (platform-events/v2)
+        run: bash .github/scripts/check-events-platform.sh
+
+      # ------------------------------------------------------------------
+      # Database access standard — only platform-pgcommon
+      # ------------------------------------------------------------------
+
+      - name: Check database access standard (platform-pgcommon)
+        run: bash .github/scripts/check-database-access.sh
+
+      # ------------------------------------------------------------------
+      # Metric naming standard
+      # ------------------------------------------------------------------
+
+      - name: Check metric naming standard
+        run: bash .github/scripts/check-metric-naming.sh
+
+      - name: Metrics registry lint (platform_* alert governance)
+        run: bash .github/scripts/metrics-registry-lint.sh
+
+      - name: Metrics scrape lint (metricslint)
+        run: bash .github/scripts/metricslint.sh
+
+      # ------------------------------------------------------------------
+      # Migration guard — migrations owned by notification-common (MIG-NO-EDIT)
+      # ------------------------------------------------------------------
+
+      - name: Check no migration SQL files in this repo (MIG-NO-EDIT)
+        run: |
+          if find internal/adapter/outbound/postgres/migrations -name "*.sql" 2>/dev/null | grep -q .; then
+            echo "ERROR: Migration SQL files found in notification-router."
+            echo "       Migrations are owned by notification-common and run by notification-api's Helm hook."
+            echo "       Remove any .sql files from internal/adapter/outbound/postgres/migrations/."
+            exit 1
+          fi
+          echo "MIG-NO-EDIT: no migration SQL files found. OK."
+
+      # ------------------------------------------------------------------
+      # Schema verify — all produced schemas must be AVAILABLE in Glue
+      # ------------------------------------------------------------------
+
+      - name: Schema verify (Glue registry)
+        env:
+          AWS_REGION: ${{ vars.AWS_REGION }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          AWS_SESSION_TOKEN: ${{ secrets.AWS_SESSION_TOKEN }}
+        run: make schema-verify

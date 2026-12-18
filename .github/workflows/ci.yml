@@ -6,148 +6,112 @@ on:
   pull_request:
     branches: [main]
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 env:
-  GO_VERSION: "1.26"
-  GOLANGCI_LINT_VERSION: "v1.62"
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: 'true'
+  IMAGE_NAME: ghcr.io/bcbp-solutions-fzc-llc/notification-router
+
+permissions:
+  contents: read
+  packages: read
 
 jobs:
+  # ------------------------------------------------------------------ #
+  # Delegate to reusable quality gate                                    #
+  # ------------------------------------------------------------------ #
   validate-quality:
     name: Validate quality
+    uses: ./.github/workflows/validate-quality.yml
+    with:
+      ref: ${{ github.sha }}
+    secrets:
+      GO_PRIVATE_TOKEN: ${{ secrets.GO_PRIVATE_TOKEN }}
+
+  # ------------------------------------------------------------------ #
+  # Delegate to reusable test gate (outputs coverage pct)               #
+  # ------------------------------------------------------------------ #
+  validate-test:
+    name: Validate test
+    uses: ./.github/workflows/validate-test.yml
+    with:
+      ref: ${{ github.sha }}
+    secrets:
+      GO_PRIVATE_TOKEN: ${{ secrets.GO_PRIVATE_TOKEN }}
+
+  # ------------------------------------------------------------------ #
+  # Trivy CVE scan — build image, scan, smoke-test                      #
+  # ------------------------------------------------------------------ #
+  trivy:
+    name: Trivy CVE scan
     runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Set up Go
-        uses: actions/setup-go@v5
-        with:
-          go-version: ${{ env.GO_VERSION }}
-          cache: true
-
-      - name: go mod tidy check
-        run: |
-          go mod tidy
-          git diff --exit-code go.mod go.sum
-
-      - name: gofmt check
-        run: |
-          diff <(gofmt -l ./...) <(echo -n) || { echo "Files not gofmt'd:"; gofmt -l ./...; exit 1; }
-
-      - name: go vet
-        run: go vet ./...
-
-      - name: golangci-lint
-        uses: golangci/golangci-lint-action@v6
-        with:
-          version: ${{ env.GOLANGCI_LINT_VERSION }}
-          args: --timeout=5m
-
-      - name: go-arch-lint
-        run: |
-          go run github.com/fe3dback/go-arch-lint@latest check --project-path . --config .go-arch-lint.yml
-
-      - name: Check for session-scoped SET app.tenant_id (RLS-6)
-        run: |
-          if grep -rn --include="*.go" --include="*.sql" \
-            -E '\bSET\s+("?app\.tenant_id"?)\s*=' \
-            cmd/ internal/ | grep -v 'SET LOCAL' | grep -v 'set_config'; then
-            echo "ERROR: session-scoped SET app.tenant_id found — violates RLS-6. Use pgcommon.WithGUCSet / requestctx.WithTenant."
-            exit 1
-          fi
-
-      - name: Check outbox.Enqueue* only in eventbus/publisher.go (OUTBOX-1)
-        run: |
-          if grep -rn --include="*.go" \
-            -E '\boutbox\.(Enqueue|EnqueueOrdered)\s*\(' \
-            cmd/ internal/ pkg/ | grep -v 'internal/adapter/outbound/eventbus/publisher.go' | grep -v '_test.go'; then
-            echo "ERROR: outbox.Enqueue* called outside eventbus/publisher.go — violates OUTBOX-1."
-            exit 1
-          fi
-
-      - name: Check SNS/SQS SDK only in cmd/router/main.go (events-bypass)
-        run: |
-          if grep -rn --include="*.go" \
-            -E '"github\.com/aws/aws-sdk-go-v2/service/(sns|sqs)' \
-            internal/ pkg/ | grep -v '_test.go'; then
-            echo "ERROR: SNS/SQS SDK imported outside cmd/ — violates events-bypass invariant."
-            exit 1
-          fi
-
-      - name: Check no migration files in this repo (MIG-NO-EDIT)
-        run: |
-          if find internal/adapter/outbound/postgres/migrations -name "*.sql" 2>/dev/null | grep -q .; then
-            echo "ERROR: Migration SQL files found in notification-router — migrations are owned by notification-common."
-            exit 1
-          fi
-
-  test:
-    name: Test (unit + postgres + integration)
-    runs-on: ubuntu-latest
-    services:
-      postgres:
-        image: postgres:16-alpine
-        env:
-          POSTGRES_USER: notification_migrator
-          POSTGRES_PASSWORD: test
-          POSTGRES_DB: notification_test
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd pg_isready
-          --health-interval 10s
-          --health-timeout 5s
-          --health-retries 5
-
-      valkey:
-        image: valkey/valkey:7-alpine
-        ports:
-          - 6379:6379
-        options: >-
-          --health-cmd "valkey-cli ping"
-          --health-interval 10s
-          --health-timeout 5s
-          --health-retries 5
+    needs: [validate-test]
+    env:
+      FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: 'true'
 
     steps:
-      - uses: actions/checkout@v4
-
-      - name: Set up Go
-        uses: actions/setup-go@v5
+      - name: Check out code
+        uses: actions/checkout@v7.0.1
         with:
-          go-version: ${{ env.GO_VERSION }}
-          cache: true
+          ref: ${{ github.sha }}
+          fetch-depth: 0
 
-      - name: Run unit tests
-        run: go test -race -count=1 ./test/unit/... ./internal/... ./pkg/...
-
-      - name: Run postgres tests (RLS, idempotency, atomic)
+      - name: Configure private module access
         env:
-          DATABASE_URL: postgres://notification_migrator:test@localhost:5432/notification_test?sslmode=disable
-          VALKEY_URL: redis://localhost:6379/0
-        run: go test -race -count=1 -tags postgres ./test/postgres/...
+          GO_PRIVATE_TOKEN: ${{ secrets.GO_PRIVATE_TOKEN }}
+        run: |
+          git config --global \
+            url."https://x-access-token:${GO_PRIVATE_TOKEN}@github.com/BCBP-SOLUTIONS-FZC-LLC/".insteadOf \
+            "https://github.com/BCBP-SOLUTIONS-FZC-LLC/"
 
-      - name: Run integration tests (testcontainers)
-        env:
-          VALKEY_URL: redis://localhost:6379/0
-        run: go test -race -count=1 -tags integration ./test/integration/...
+      - name: Build Docker image
+        run: docker build -t notification-router-ci-test .
 
-      - name: Upload coverage
-        uses: codecov/codecov-action@v4
-        with:
-          file: ./coverage.out
-          flags: unittests
+      - name: Run Trivy CVE scan
+        run: |
+          docker run --rm aquasec/trivy image \
+            --exit-code 1 \
+            --severity HIGH,CRITICAL \
+            notification-router-ci-test
 
+      - name: Run smoke tests
+        run: bash .github/scripts/smoke-tests.sh
+
+  # ------------------------------------------------------------------ #
+  # Build — confirm binary compiles                                      #
+  # ------------------------------------------------------------------ #
   build:
     name: Build
     runs-on: ubuntu-latest
-    needs: [validate-quality, test]
+    needs: [validate-test, validate-quality]
+    env:
+      FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: 'true'
+      GO_VERSION: "1.26"
+
     steps:
-      - uses: actions/checkout@v4
+      - name: Check out code
+        uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
 
       - name: Set up Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@v7.0.0
         with:
           go-version: ${{ env.GO_VERSION }}
           cache: true
+
+      - name: Configure private module access
+        env:
+          GO_PRIVATE_TOKEN: ${{ secrets.GO_PRIVATE_TOKEN }}
+        run: |
+          git config --global \
+            url."https://x-access-token:${GO_PRIVATE_TOKEN}@github.com/BCBP-SOLUTIONS-FZC-LLC/".insteadOf \
+            "https://github.com/BCBP-SOLUTIONS-FZC-LLC/"
+          echo "GOPRIVATE=github.com/BCBP-SOLUTIONS-FZC-LLC/*" >> "$GITHUB_ENV"
+          echo "GONOSUMDB=github.com/BCBP-SOLUTIONS-FZC-LLC/*" >> "$GITHUB_ENV"
 
       - name: Build router binary
         run: go build -v -o bin/notification-router ./cmd/router/...
@@ -155,28 +119,44 @@ jobs:
       - name: Verify library packages compile
         run: go build ./internal/... ./pkg/...
 
-  schema-check:
-    name: Schema check
+  # ------------------------------------------------------------------ #
+  # Schema verify — Glue AVAILABLE check                                 #
+  # ------------------------------------------------------------------ #
+  schema-verify:
+    name: Schema verify
     runs-on: ubuntu-latest
     needs: [validate-quality]
+    env:
+      FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: 'true'
+      GO_VERSION: "1.26"
+
     steps:
-      - uses: actions/checkout@v4
+      - name: Check out code
+        uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
 
       - name: Set up Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@v7.0.0
         with:
           go-version: ${{ env.GO_VERSION }}
           cache: true
 
-      - name: schema-gov extract drift check
+      - name: Configure private module access
+        env:
+          GO_PRIVATE_TOKEN: ${{ secrets.GO_PRIVATE_TOKEN }}
         run: |
-          # Check that embedded JSON schemas match what schema-gov extract would produce
-          # Requires platform-schemagov Python CLI installed in CI
-          if command -v schema-gov &>/dev/null; then
-            schema-gov extract --check ./internal/adapter/outbound/eventbus/schemas/
-          else
-            echo "schema-gov not installed; skipping extract check (install platform-schemagov for full CI)"
-          fi
+          git config --global \
+            url."https://x-access-token:${GO_PRIVATE_TOKEN}@github.com/BCBP-SOLUTIONS-FZC-LLC/".insteadOf \
+            "https://github.com/BCBP-SOLUTIONS-FZC-LLC/"
+          echo "GOPRIVATE=github.com/BCBP-SOLUTIONS-FZC-LLC/*" >> "$GITHUB_ENV"
+          echo "GONOSUMDB=github.com/BCBP-SOLUTIONS-FZC-LLC/*" >> "$GITHUB_ENV"
 
-      - name: Verify Go embedded schemas parse correctly
-        run: go test -run TestEmbeddedSchemas ./internal/adapter/outbound/eventbus/...
+      - name: Schema verify (Glue registry — all consumed schemas AVAILABLE)
+        env:
+          AWS_REGION: ${{ vars.AWS_REGION }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          AWS_SESSION_TOKEN: ${{ secrets.AWS_SESSION_TOKEN }}
+        run: make schema-verify

@@ -1,0 +1,15 @@
+# Default: every file requires review from the Notification team.
+* @BCBP-SOLUTIONS-FZC-LLC/notification-team
+
+# Workflow and release automation changes require explicit sign-off.
+.github/workflows/ @BCBP-SOLUTIONS-FZC-LLC/notification-team
+
+# Event contract — changes affect all downstream consumers (notification-dispatcher).
+# Any modification to embedded JSON Schemas must be reviewed by both teams.
+internal/adapter/outbound/eventbus/schemas/ @BCBP-SOLUTIONS-FZC-LLC/notification-team @BCBP-SOLUTIONS-FZC-LLC/platform-team
+
+# Domain model — entities, value objects, domain errors, and event payloads.
+internal/core/domain/ @BCBP-SOLUTIONS-FZC-LLC/notification-team
+
+# Helm chart — deployment configuration changes require infra awareness.
+deploy/ @BCBP-SOLUTIONS-FZC-LLC/notification-team @BCBP-SOLUTIONS-FZC-LLC/platform-team
