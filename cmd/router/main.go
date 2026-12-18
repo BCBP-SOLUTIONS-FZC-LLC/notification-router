@@ -1,0 +1,553 @@
+// Package main is the composition root for the notification-router service.
+// It wires platform-gincommon for observability (logger, tracing, metrics),
+// pgcommon for the connection pool with transaction-local RLS GUC (RLS-6),
+// the two-topic RoutingPublisher, and starts the nine SQS consumers plus the
+// outbox runner. The service has no HTTP ingress port for user traffic — the
+// only inbound HTTP surface is the metrics scrape endpoint (METRICS_PORT).
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"os"
+	"os/signal"
+	"strconv"
+	"sync"
+	"syscall"
+	"time"
+
+	awsconfig "github.com/aws/aws-sdk-go-v2/config"
+	"github.com/aws/aws-sdk-go-v2/service/glue"
+	"github.com/aws/aws-sdk-go-v2/service/sqs"
+
+	consumeradapter "github.com/BCBP-SOLUTIONS-FZC-LLC/notification-router/internal/adapter/inbound/consumer"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/notification-router/internal/adapter/inbound/sqspipeline"
+	eventbusadapter "github.com/BCBP-SOLUTIONS-FZC-LLC/notification-router/internal/adapter/outbound/eventbus"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/notification-router/internal/adapter/outbound/metrics"
+	pgadapter "github.com/BCBP-SOLUTIONS-FZC-LLC/notification-router/internal/adapter/outbound/postgres"
+	valkeyadapter "github.com/BCBP-SOLUTIONS-FZC-LLC/notification-router/internal/adapter/outbound/valkey"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/notification-router/internal/core/domain"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/notification-router/internal/core/port"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/notification-router/internal/core/service"
+
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/trace"
+
+	eventcfg "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-events/v2/pkg/config"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-events/v2/pkg/events"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-events/v2/pkg/outbox"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon/v2/pkg/gincommon"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon/v2/pkg/logger"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/v2/pkg/pgcommon"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/v2/pkg/pgmetrics"
+)
+
+// buildVersion is injected by -ldflags at build time (Dockerfile / Makefile).
+var buildVersion = "dev"
+
+// initLibraryMetrics registers platform-events' and platform-pgcommon's
+// platform_* metrics on gincommon's registerer with gincommon's identity.
+// Call after metrics.Register() and before any pgcommon.NewPool.
+func initLibraryMetrics(log port.Logger) {
+	identity := gincommon.MetricsConstLabels()
+	evWarnings, err := events.InitMetrics(events.MetricsIdentityFromLabels(identity), gincommon.MetricsRegisterer())
+	for _, w := range evWarnings {
+		log.Warn("platform-events metric disabled", map[string]any{"metric": w.Metric, "error": w.Error()})
+	}
+	if err != nil {
+		panic(fmt.Sprintf("init platform-events metrics: %v", err))
+	}
+	pgWarnings, err := pgmetrics.InitWithIdentity(pgmetrics.IdentityFromLabels(identity), gincommon.MetricsRegisterer())
+	for _, w := range pgWarnings {
+		log.Warn("platform-pgcommon metric disabled", map[string]any{"metric": w.Metric, "error": w.Error()})
+	}
+	if err != nil {
+		panic(fmt.Sprintf("init platform-pgcommon metrics: %v", err))
+	}
+}
+
+func main() {
+	appEnv := envOr("APP_ENV", "local")
+
+	// ── 1. Logger — Zap via platform-gincommon ───────────────────────────────
+	log, err := logger.NewLogger(loggerEnv(appEnv))
+	if err != nil {
+		panic("init logger: " + err.Error())
+	}
+
+	cfg := gincommon.Config{
+		Logger:       log,
+		ServiceName:  envOr("APP_NAME", "notification-router"),
+		BuildVersion: envOr("BUILD_VERSION", buildVersion),
+		// Notification domain. Environment is passed explicitly so metrics,
+		// traces and logs all carry the same value.
+		Domain:      "notification",
+		Environment: appEnv,
+	}
+
+	// ── 2. Tracing — always install gincommon's TracerProvider so in-process
+	// spans get valid trace IDs even when OTEL_EXPORTER_OTLP_ENDPOINT is unset.
+	// Same identity as metrics: service, version, domain, environment.
+	shutdownTracing, err := gincommon.InitTracingWithConfig(gincommon.TracingConfig{
+		ServiceName:  cfg.ServiceName,
+		BuildVersion: cfg.BuildVersion,
+		Domain:       cfg.Domain,
+		Environment:  cfg.Environment,
+		Logger:       log,
+	})
+	if err != nil {
+		panic("init tracing: " + err.Error())
+	}
+	defer func() { _ = shutdownTracing(context.Background()) }()
+
+	// All three port.Set* calls below are the ONLY places in this binary that
+	// touch the OTel trace API directly. Every other trace interaction goes
+	// through gincommon (InitTracingWithConfig, NewSpanTracer in pgcommon) or
+	// through the port.Wrap*/port.*FromContext helpers wired here.
+	// All three must run after InitTracingWithConfig so the provider is live.
+
+	// SetTraceExtractor: enriches port.SlogStyleLogger *Context variants with
+	// the active trace ID.
+	port.SetTraceExtractor(func(ctx context.Context) string {
+		sc := trace.SpanFromContext(ctx).SpanContext()
+		if !sc.IsValid() {
+			return ""
+		}
+		return sc.TraceID().String()
+	})
+
+	// SetSpanContextExtractor: provides both trace and span IDs to the outbox
+	// publisher so it can stamp correlation IDs on envelopes without importing
+	// the OTel trace API itself.
+	port.SetSpanContextExtractor(func(ctx context.Context) port.SpanContext {
+		sc := trace.SpanFromContext(ctx).SpanContext()
+		if !sc.IsValid() {
+			return port.SpanContext{}
+		}
+		return port.SpanContext{
+			TraceID: sc.TraceID().String(),
+			SpanID:  sc.SpanID().String(),
+		}
+	})
+
+	// SetConsumerSpanFunc: wires the OTel consumer-span wrapper (OBS-7/OBS-9).
+	// Each SQS handler invocation gets an internal "consumer.<event_type>" span
+	// linked to the originating publish span via the envelope's trace/span IDs.
+	// sqspipeline/consumer.go delegates to port.WrapConsumerSpan so it never
+	// imports the OTel trace API directly.
+	consumerTracer := gincommon.NewTracer(cfg.ServiceName)
+	port.SetConsumerSpanFunc(func(ctx context.Context, name, queue string, link port.SpanContext) (context.Context, func(error)) {
+		spanOpts := []trace.SpanStartOption{
+			trace.WithSpanKind(trace.SpanKindInternal),
+			trace.WithAttributes(attribute.String("messaging.destination.name", queue)),
+		}
+		if link.TraceID != "" && link.SpanID != "" {
+			tid, err1 := trace.TraceIDFromHex(link.TraceID)
+			sid, err2 := trace.SpanIDFromHex(link.SpanID)
+			if err1 == nil && err2 == nil {
+				sc := trace.NewSpanContext(trace.SpanContextConfig{TraceID: tid, SpanID: sid, Remote: true})
+				if sc.IsValid() {
+					spanOpts = append(spanOpts, trace.WithLinks(trace.Link{SpanContext: sc}))
+				}
+			}
+		}
+		ctx, span := consumerTracer.Start(ctx, name, spanOpts...)
+		return ctx, func(err error) {
+			if err != nil {
+				span.RecordError(err)
+			}
+			span.End()
+		}
+	})
+
+	// ObservabilityMiddlewares is gincommon's public metrics-init API. Call
+	// it here (before any collector registration) so business / events /
+	// pgcommon metrics land on gincommon.MetricsRegisterer() with matching
+	// {domain, service, environment} const labels.
+	_ = gincommon.ObservabilityMiddlewares(cfg)
+
+	// Business metrics BEFORE events.InitMetrics: the registry-shared
+	// platform_* collectors (DLQ, duplicates, dependency calls) are created
+	// here and reused by platform-events instead of conflicting with it.
+	metrics.Register(appEnv)
+
+	// platform-events and platform-pgcommon share gincommon's registerer so a
+	// single /metrics scrape (gincommon.MetricsHandler on METRICS_PORT) serves
+	// business + outbox + pg collectors together. pgmetrics must be initialised
+	// before NewPool so the pool connection gauges register.
+	initLibraryMetrics(log)
+
+	// ── 3. Database ──────────────────────────────────────────────────────────
+	pgCfg, pgWarnings := pgcommon.ConfigFromEnv()
+	for _, w := range pgWarnings {
+		log.Warn("postgres config warning", map[string]any{"key": w.Key, "reason": w.Reason})
+	}
+	pgCfg.DSN = pgadapter.DSNFromEnv()
+	// pgcommon.GUCSetFromContext reads port.TenantFromContext on every pool
+	// checkout and issues SET LOCAL app.tenant_id = <id>, which is
+	// transaction-scoped and cannot leak across PgBouncer backends (RLS-6).
+	pgCfg.GUCProvider = pgcommon.GUCSetFromContext
+	pgCfg.Logger = pgadapter.NewLoggerAdapter(log)
+	// db.query spans export through the TracerProvider
+	// gincommon.InitTracingWithConfig installed above.
+	pgCfg.Tracer = gincommon.NewSpanTracer(cfg.ServiceName)
+
+	pool, err := pgcommon.NewPool(context.Background(), pgCfg)
+	if err != nil {
+		panic(fmt.Sprintf("connect to postgres: %v", err))
+	}
+	defer pool.Close()
+
+	// ── 4. Cache ─────────────────────────────────────────────────────────────
+	cache := valkeyadapter.New(envOr("VALKEY_URL", "localhost:6379")).WithLogger(log)
+	defer func() {
+		if cerr := cache.Close(); cerr != nil {
+			log.Error("valkey close error", map[string]any{"error": cerr.Error()})
+		}
+	}()
+
+	// ── 5. AWS clients ────────────────────────────────────────────────────────
+	ctx, cancelBackground := context.WithCancel(context.Background())
+	defer cancelBackground()
+
+	awsCfg, err := awsconfig.LoadDefaultConfig(ctx,
+		awsconfig.WithRegion(envOr("AWS_REGION", "ap-south-1")),
+	)
+	if err != nil {
+		panic(fmt.Sprintf("load aws config: %v", err))
+	}
+
+	var sqsOpts []func(*sqs.Options)
+	var glueOpts []func(*glue.Options)
+	if ep := os.Getenv("AWS_ENDPOINT_URL"); ep != "" {
+		sqsOpts = append(sqsOpts, func(o *sqs.Options) { o.BaseEndpoint = &ep })
+		glueOpts = append(glueOpts, func(o *glue.Options) { o.BaseEndpoint = &ep })
+	}
+	sqsClient := sqs.NewFromConfig(awsCfg, sqsOpts...)
+	dlqPublisher, err := events.NewSQSDLQPublisherWithClient(events.DLQConfig{
+		ConsumerName: envOr("APP_NAME", "notification-router"),
+		Logger:       log,
+	}, sqsClient)
+	if err != nil {
+		panic(fmt.Sprintf("build DLQ publisher: %v", err))
+	}
+	glueClient := glue.NewFromConfig(awsCfg, glueOpts...)
+
+	// ── 6. Event codec + outbox publisher ────────────────────────────────────
+	// Two-codec architecture:
+	//   enqueueCodec — schema validation only (ValidatingCodec wrapping
+	//                  NoopCodec). The outbox always stores plain JSON.
+	//   snsCodec     — Glue wire encoding applied transiently by the SNS
+	//                  publisher immediately before publish (events.WithCodec).
+	enqueueCodec, err := eventbusadapter.NewValidatingCodec(eventbusadapter.NoopCodec{})
+	if err != nil {
+		panic(fmt.Sprintf("init validating codec: %v", err))
+	}
+	outboxPublisher := eventbusadapter.New(eventbusadapter.EventSource, enqueueCodec).WithLogger(log)
+
+	// consumedValidator checks inbound payloads against the same embedded
+	// schemas. ErrNoSchema → pass through to ackUnknown forward-compat path.
+	consumedValidator := sqspipeline.ValidatorFunc(func(eventType string, payload []byte) error {
+		if err := enqueueCodec.Validate(eventType, payload); !errors.Is(err, eventbusadapter.ErrNoSchema) {
+			return err
+		}
+		return nil
+	})
+
+	// txRunner injects tx-bound publisher into ctx so services can call
+	// port.EventPublisherFromContext(ctx).EnqueueOrdered inside RunInTx —
+	// state write + outbox insert commit together (ATOMIC-1).
+	txRunner := pgadapter.NewTxRunner(pool, outboxPublisher)
+
+	// ── 7. RoutingPublisher — notification.events vs notification-dispatch ────
+	allSchemaNames, err := eventbusadapter.AllSchemaNames()
+	if err != nil {
+		panic(fmt.Sprintf("list embedded event schemas: %v", err))
+	}
+	var notifSchemas, dispatchSchemas []string
+	for _, name := range allSchemaNames {
+		if domain.TopicForEvent(name) == domain.TopicNotificationDispatch {
+			dispatchSchemas = append(dispatchSchemas, name)
+		} else {
+			notifSchemas = append(notifSchemas, name)
+		}
+	}
+	notifCodec, err := buildTopicCodec(ctx, glueClient, os.Getenv("GLUE_REGISTRY_NOTIFICATION_EVENTS_NAME"), notifSchemas)
+	if err != nil {
+		panic(fmt.Sprintf("init notification.events glue codec: %v", err))
+	}
+	dispatchCodec, err := buildTopicCodec(ctx, glueClient, os.Getenv("GLUE_REGISTRY_NOTIFICATION_DISPATCH_NAME"), dispatchSchemas)
+	if err != nil {
+		panic(fmt.Sprintf("init notification-dispatch glue codec: %v", err))
+	}
+	notifPub, err := buildTopicPublisher(os.Getenv("SNS_TOPIC_NOTIFICATION_EVENTS_ARN"), notifCodec, log)
+	if err != nil {
+		panic(fmt.Sprintf("build notification.events publisher: %v", err))
+	}
+	dispatchPub, err := buildTopicPublisher(os.Getenv("SNS_TOPIC_NOTIFICATION_DISPATCH_ARN"), dispatchCodec, log)
+	if err != nil {
+		panic(fmt.Sprintf("build notification-dispatch publisher: %v", err))
+	}
+	routingPublisher := eventbusadapter.NewRoutingPublisher(notifPub, dispatchPub)
+
+	// ── 8. Outbox runner ─────────────────────────────────────────────────────
+	// OUTBOX-1: only this service binary runs the outbox runner.
+	outboxEnv := eventcfg.LoadOutbox()
+	eventcfg.LogWarningsTo(log, outboxEnv.Warnings)
+	outboxRunner, err := outbox.NewRunner(eventcfg.RunnerConfigFromEnv(outboxEnv, pool, routingPublisher, log))
+	if err != nil {
+		panic(fmt.Sprintf("create outbox runner: %v", err))
+	}
+	go func() {
+		if err := outboxRunner.Start(ctx); err != nil {
+			log.Error("outbox runner stopped", map[string]any{"error": err.Error()})
+		}
+	}()
+
+	// ── 9. Repositories + service ────────────────────────────────────────────
+	inboxRepo := pgadapter.NewInboxRepository(pool)
+	notifRepo := pgadapter.NewNotificationRepository(pool)
+	delivRepo := pgadapter.NewDeliveryRepository(pool)
+	settingsRepo := pgadapter.NewSettingsRepository(pool)
+	supprRepo := pgadapter.NewSuppressionRepository(pool)
+
+	// TODO: wire outbound HTTP clients (IAMOrgMClient, UserProfileClient,
+	// BillingClient, TenderClient, TargetResolver) using httpx.NewClient.
+
+	svc := service.New(service.Config{
+		Inbox:     inboxRepo,
+		TxRunner:  txRunner,
+		NotifRepo: notifRepo,
+		DelivRepo: delivRepo,
+		Settings:  settingsRepo,
+		Suppr:     supprRepo,
+		Targets:   nil, // TODO: wire pgadapter.NewTargetResolver(pool)
+		Cache:     cache,
+		IAM:       nil, // TODO: wire iamclient.New(log)
+		UserProf:  nil, // TODO: wire uprofclient.New(log)
+		Billing:   nil, // TODO: wire billingclient.New(log)
+		Tender:    nil, // TODO: wire tenderclient.New(log)
+		Log:       log,
+	})
+
+	// ── 10. Inbound SQS consumers ─────────────────────────────────────────────
+	sqsEnv := eventcfg.LoadSQS()
+	eventcfg.LogWarningsTo(log, sqsEnv.Warnings)
+
+	type wiredConsumer struct {
+		cons  events.Consumer
+		queue string
+	}
+	var sqsConsumers []wiredConsumer
+
+	type queueDef struct {
+		envVar      string
+		concurrency int
+		name        string
+		handler     events.Handler
+	}
+	queueDefs := []queueDef{
+		{
+			envVar:      "SQS_AUTH_NOTIFICATION_QUEUE_URL",
+			concurrency: envInt("SQS_AUTH_NOTIFICATION_CONCURRENCY", 2),
+			name:        "auth-notification-q",
+			handler:     consumeradapter.NewAuthConsumer(svc, log).Handle,
+		},
+		{
+			envVar:      "SQS_MEMBERSHIP_NOTIFICATION_QUEUE_URL",
+			concurrency: envInt("SQS_MEMBERSHIP_NOTIFICATION_CONCURRENCY", 4),
+			name:        "membership-notification-q",
+			handler:     consumeradapter.NewMembershipConsumer(svc, log).Handle,
+		},
+		{
+			envVar:      "SQS_TENANT_NOTIFICATION_QUEUE_URL",
+			concurrency: envInt("SQS_TENANT_NOTIFICATION_CONCURRENCY", 2),
+			name:        "tenant-notification-q",
+			handler:     consumeradapter.NewTenantConsumer(svc, log).Handle,
+		},
+		{
+			envVar:      "SQS_USER_NOTIFICATION_QUEUE_URL",
+			concurrency: envInt("SQS_USER_NOTIFICATION_CONCURRENCY", 2),
+			name:        "user-notification-q",
+			handler:     consumeradapter.NewUserConsumer(svc, log).Handle,
+		},
+		{
+			envVar:      "SQS_DELEGATION_NOTIFICATION_QUEUE_URL",
+			concurrency: envInt("SQS_DELEGATION_NOTIFICATION_CONCURRENCY", 2),
+			name:        "delegation-notification-q",
+			handler:     consumeradapter.NewDelegationConsumer(svc, log).Handle,
+		},
+		{
+			envVar:      "SQS_WORKFLOW_NOTIFICATION_QUEUE_URL",
+			concurrency: envInt("SQS_WORKFLOW_NOTIFICATION_CONCURRENCY", 4),
+			name:        "wf-workflow-notification-q",
+			handler:     consumeradapter.NewWorkflowConsumer(svc, log).Handle,
+		},
+		{
+			envVar:      "SQS_TENDER_NOTIFICATION_QUEUE_URL",
+			concurrency: envInt("SQS_TENDER_NOTIFICATION_CONCURRENCY", 4),
+			name:        "tender-notification-q",
+			handler:     consumeradapter.NewTenderConsumer(svc, log).Handle,
+		},
+		{
+			envVar:      "SQS_BILLING_NOTIFICATION_QUEUE_URL",
+			concurrency: envInt("SQS_BILLING_NOTIFICATION_CONCURRENCY", 2),
+			name:        "billing-notification-q",
+			handler:     consumeradapter.NewBillingConsumer(svc, log).Handle,
+		},
+		{
+			envVar:      "SQS_LLM_NOTIFICATION_QUEUE_URL",
+			concurrency: envInt("SQS_LLM_NOTIFICATION_CONCURRENCY", 2),
+			name:        "llm-notification-q",
+			handler:     consumeradapter.NewLLMConsumer(svc, log).Handle,
+		},
+	}
+
+	for _, qd := range queueDefs {
+		url := os.Getenv(qd.envVar)
+		if url == "" {
+			log.Warn(qd.envVar+" unset — "+qd.name+" consumer disabled", nil)
+			continue
+		}
+		if err := sqspipeline.RequireDLQ(ctx, dlqPublisher, url, log); err != nil {
+			panic(fmt.Sprintf("DLQ preflight %s: %v", qd.name, err))
+		}
+		cons, err := sqspipeline.NewConsumer(
+			sqspipeline.EnvForQueue(sqsEnv, url, qd.concurrency),
+			sqsClient,
+			sqspipeline.Handler(qd.name, qd.handler, consumedValidator, dlqPublisher, log),
+			dlqPublisher,
+			log,
+		)
+		if err != nil {
+			panic(fmt.Sprintf("build %s consumer: %v", qd.name, err))
+		}
+		sqsConsumers = append(sqsConsumers, wiredConsumer{cons: cons, queue: qd.name})
+		log.Info(qd.name+" consumer wired", map[string]any{"queue_url": url})
+	}
+
+	for _, wc := range sqsConsumers {
+		wc := wc
+		go func() {
+			defer func() {
+				if r := recover(); r != nil {
+					log.Error("SQS consumer panic — pod restart required",
+						map[string]any{"queue": wc.queue, "panic": fmt.Sprintf("%v", r)})
+				}
+			}()
+			if err := wc.cons.Start(ctx); err != nil && !errors.Is(err, context.Canceled) {
+				log.Error("SQS consumer stopped", map[string]any{"queue": wc.queue, "error": err.Error()})
+			}
+		}()
+	}
+
+	// ── 11. Metrics server — dedicated port, separate from any future API
+	// surface. NetworkPolicy can grant the monitoring namespace scrape access
+	// without also granting it access to the message-bus surface.
+	metricsMux := http.NewServeMux()
+	metricsMux.Handle("/metrics", gincommon.MetricsHandler())
+	metricsServer := &http.Server{
+		Addr:              ":" + envOr("METRICS_PORT", "9090"),
+		Handler:           metricsMux,
+		ReadHeaderTimeout: 5 * time.Second,
+	}
+	go func() {
+		log.Info("metrics server starting", map[string]any{"addr": metricsServer.Addr})
+		if err := metricsServer.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			log.Error("metrics server error", map[string]any{"error": err.Error()})
+		}
+	}()
+
+	log.Info("service starting", map[string]any{
+		"service":   cfg.ServiceName,
+		"version":   cfg.BuildVersion,
+		"env":       appEnv,
+		"consumers": len(sqsConsumers),
+	})
+
+	// ── 12. Graceful shutdown ─────────────────────────────────────────────────
+	// Order (must fit in terminationGracePeriodSeconds = 75s):
+	//   1. Stop all SQS consumers in parallel (each ≤ SQS_DRAIN_TIMEOUT, 15s)
+	//   2. Stop outbox runner (≤ OUTBOX_DRAIN_TIMEOUT, 30s — after consumers
+	//      so none can enqueue past the drain)
+	//   3. cancelBackground — pool drains on its own budget (10s)
+	// max(15) + 30 + 10 = 55s, leaving a 20s buffer.
+	quit := make(chan os.Signal, 1)
+	signal.Notify(quit, syscall.SIGINT, syscall.SIGTERM)
+	<-quit
+
+	log.Info("shutdown signal received — draining", nil)
+
+	var drain sync.WaitGroup
+	for _, wc := range sqsConsumers {
+		drain.Add(1)
+		wc := wc
+		go func() {
+			defer drain.Done()
+			wc.cons.Stop()
+		}()
+	}
+	drain.Wait()
+
+	outboxRunner.Stop()
+
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if err := metricsServer.Shutdown(shutdownCtx); err != nil {
+		log.Warn("metrics server shutdown error", map[string]any{"error": err.Error()})
+	}
+
+	cancelBackground()
+	log.Info("shutdown complete", nil)
+}
+
+// ── Helpers ───────────────────────────────────────────────────────────────────
+
+func envOr(key, def string) string {
+	if v := os.Getenv(key); v != "" {
+		return v
+	}
+	return def
+}
+
+func envInt(key string, def int) int {
+	if v := os.Getenv(key); v != "" {
+		n, err := strconv.Atoi(v)
+		if err == nil {
+			return n
+		}
+	}
+	return def
+}
+
+func loggerEnv(appEnv string) string {
+	switch appEnv {
+	case "prod", "staging":
+		return "production"
+	default:
+		return "development"
+	}
+}
+
+// buildTopicCodec returns a GlueCodec when registryName is set, or a
+// NoopCodec when unset (dev/test without a Glue registry).
+func buildTopicCodec(ctx context.Context, client *glue.Client, registryName string, schemaNames []string) (eventbusadapter.Codec, error) {
+	if registryName == "" {
+		return eventbusadapter.NoopCodec{}, nil
+	}
+	return eventbusadapter.NewGlueCodec(ctx, client, registryName, schemaNames)
+}
+
+// buildTopicPublisher returns an SNS publisher when topicARN is set, or
+// NoopPublisher when unset (dev/test with no SNS running).
+func buildTopicPublisher(topicARN string, codec eventbusadapter.Codec, log port.Logger) (events.Publisher, error) {
+	if topicARN == "" {
+		return eventbusadapter.NoopPublisher{}, nil
+	}
+	return events.NewSNSPublisher(events.SNSConfig{
+		TopicARN: topicARN,
+		Logger:   log,
+	}, events.WithCodec(codec))
+}
