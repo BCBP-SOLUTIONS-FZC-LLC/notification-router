@@ -1,7 +1,10 @@
 package unit_test
 
+// Service-layer unit tests follow the IAM naming convention:
+// TestFeature_Scenario — fakeXxx for all mock implementations.
+
 // service_test.go exercises RouterService.ProcessEvent with fully-stubbed
-// port implementations (no DB, no network, no containers). The stubInbox
+// port implementations (no DB, no network, no containers). The fakeInbox
 // defined in consumer_test.go is reused here.
 //
 // Coverage focus:
@@ -29,14 +32,14 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-events/v2/pkg/events"
 )
 
-// ── stub ports ────────────────────────────────────────────────────────────────
+// ── fake ports ────────────────────────────────────────────────────────────────
 
-type stubSettingsRepo struct {
+type fakeSettingsRepo struct {
 	settings *port.TenantSettings
 	err      error
 }
 
-func (s *stubSettingsRepo) GetTenantSettings(_ context.Context, tenantID uuid.UUID) (*port.TenantSettings, error) {
+func (s *fakeSettingsRepo) GetTenantSettings(_ context.Context, tenantID uuid.UUID) (*port.TenantSettings, error) {
 	if s.err != nil {
 		return nil, s.err
 	}
@@ -52,12 +55,12 @@ func (s *stubSettingsRepo) GetTenantSettings(_ context.Context, tenantID uuid.UU
 	}, nil
 }
 
-type stubIAMClient struct {
+type fakeIAMClient struct {
 	status *port.TenantStatus
 	err    error
 }
 
-func (s *stubIAMClient) GetTenantStatus(_ context.Context, tenantID uuid.UUID) (*port.TenantStatus, error) {
+func (s *fakeIAMClient) GetTenantStatus(_ context.Context, tenantID uuid.UUID) (*port.TenantStatus, error) {
 	if s.err != nil {
 		return nil, s.err
 	}
@@ -67,19 +70,19 @@ func (s *stubIAMClient) GetTenantStatus(_ context.Context, tenantID uuid.UUID) (
 	return &port.TenantStatus{TenantID: tenantID, Status: "active"}, nil
 }
 
-func (s *stubIAMClient) GetRoleRoster(_ context.Context, _ uuid.UUID, _ string) ([]port.RosterMember, error) {
+func (s *fakeIAMClient) GetRoleRoster(_ context.Context, _ uuid.UUID, _ string) ([]port.RosterMember, error) {
 	return nil, nil
 }
 
-func (s *stubIAMClient) GetDeptRoster(_ context.Context, _ uuid.UUID, _ uuid.UUID) ([]port.RosterMember, error) {
+func (s *fakeIAMClient) GetDeptRoster(_ context.Context, _ uuid.UUID, _ uuid.UUID) ([]port.RosterMember, error) {
 	return nil, nil
 }
 
-func (s *stubIAMClient) GetAllMembers(_ context.Context, _ uuid.UUID) ([]port.RosterMember, error) {
+func (s *fakeIAMClient) GetAllMembers(_ context.Context, _ uuid.UUID) ([]port.RosterMember, error) {
 	return nil, nil
 }
 
-func (s *stubIAMClient) GetUserTenants(_ context.Context, _ uuid.UUID) ([]uuid.UUID, error) {
+func (s *fakeIAMClient) GetUserTenants(_ context.Context, _ uuid.UUID) ([]uuid.UUID, error) {
 	return nil, nil
 }
 
@@ -87,7 +90,7 @@ func (s *stubIAMClient) GetUserTenants(_ context.Context, _ uuid.UUID) ([]uuid.U
 
 // newRouterSvcFull builds a RouterService with the given inbox and optional
 // settings/IAM stubs. All other ports that are not under test are nil.
-func newRouterSvcFull(inbox *stubInbox, settings port.SettingsRepository, iam port.IAMOrgMClient) *service.RouterService {
+func newRouterSvcFull(inbox *fakeInbox, settings port.SettingsRepository, iam port.IAMOrgMClient) *service.RouterService {
 	return service.New(service.Config{
 		Inbox:    inbox,
 		Settings: settings,
@@ -121,7 +124,7 @@ func envWithTenant(eventType string, tenantID uuid.UUID) events.Envelope[json.Ra
 func TestRouterService_ProcessEvent_ReturnsErrDedupWhenDuplicate(t *testing.T) {
 	t.Parallel()
 	tenantID := uuid.New()
-	inbox := &stubInbox{duplicate: true}
+	inbox := &fakeInbox{duplicate: true}
 	svc := newRouterSvc(inbox)
 
 	env := envWithTenant("auth.password_reset", tenantID)
@@ -140,7 +143,7 @@ func TestRouterService_ProcessEvent_PropagatesInboxError(t *testing.T) {
 	t.Parallel()
 	tenantID := uuid.New()
 	inboxErr := errors.New("database unavailable: simulated")
-	inbox := &stubInbox{err: inboxErr}
+	inbox := &fakeInbox{err: inboxErr}
 	svc := newRouterSvc(inbox)
 
 	env := envWithTenant("", tenantID)
@@ -156,7 +159,7 @@ func TestRouterService_ProcessEvent_PropagatesInboxError(t *testing.T) {
 // resolveTenantID short-circuits before ProcessOnce.
 func TestRouterService_ProcessEvent_AcksNoOpWhenTenantIDMissing(t *testing.T) {
 	t.Parallel()
-	inbox := &stubInbox{}
+	inbox := &fakeInbox{}
 	svc := newRouterSvc(inbox)
 
 	// Envelope with empty / missing TenantID.
@@ -174,7 +177,7 @@ func TestRouterService_ProcessEvent_AcksNoOpWhenTenantIDMissing(t *testing.T) {
 // malformed (non-UUID) tenant_id extension also results in a no-op ack.
 func TestRouterService_ProcessEvent_AcksNoOpOnInvalidTenantUUID(t *testing.T) {
 	t.Parallel()
-	inbox := &stubInbox{}
+	inbox := &fakeInbox{}
 	svc := newRouterSvc(inbox)
 
 	env := events.NewEnvelope("auth.password_reset", "test", json.RawMessage(`{}`))
@@ -193,7 +196,7 @@ func TestRouterService_ProcessEvent_AcksNoOpOnInvalidTenantUUID(t *testing.T) {
 func TestRouterService_ProcessEvent_InboxCalledOnFirstDelivery(t *testing.T) {
 	t.Parallel()
 	tenantID := uuid.New()
-	inbox := &stubInbox{duplicate: false} // first delivery
+	inbox := &fakeInbox{duplicate: false} // first delivery
 	svc := newRouterSvc(inbox)
 
 	env := envWithTenant("membership.role_granted", tenantID)
@@ -218,8 +221,8 @@ func TestRouterService_ProcessEvent_TenantGate_SuspendedTenant(t *testing.T) {
 	t.Parallel()
 	tenantID := uuid.New()
 	// Inbox calls fn (callFn=true) so the full pipeline is exercised.
-	inbox := &stubInbox{duplicate: false, callFn: true}
-	settings := &stubSettingsRepo{
+	inbox := &fakeInbox{duplicate: false, callFn: true}
+	settings := &fakeSettingsRepo{
 		settings: &port.TenantSettings{
 			TenantID:        tenantID,
 			EnabledChannels: []domain.Channel{domain.ChannelInApp},
@@ -242,8 +245,8 @@ func TestRouterService_ProcessEvent_TenantGate_SuspendedTenant(t *testing.T) {
 func TestRouterService_ProcessEvent_TenantGate_AllowsAuthForSuspendedTenant(t *testing.T) {
 	t.Parallel()
 	tenantID := uuid.New()
-	inbox := &stubInbox{duplicate: false, callFn: true}
-	settings := &stubSettingsRepo{
+	inbox := &fakeInbox{duplicate: false, callFn: true}
+	settings := &fakeSettingsRepo{
 		settings: &port.TenantSettings{
 			TenantID:        tenantID,
 			EnabledChannels: []domain.Channel{domain.ChannelInApp},
@@ -267,8 +270,8 @@ func TestRouterService_ProcessEvent_TenantGate_AllowsAuthForSuspendedTenant(t *t
 func TestRouterService_ProcessEvent_TenantGate_AllowsBillingForTrialExpired(t *testing.T) {
 	t.Parallel()
 	tenantID := uuid.New()
-	inbox := &stubInbox{duplicate: false, callFn: true}
-	settings := &stubSettingsRepo{
+	inbox := &fakeInbox{duplicate: false, callFn: true}
+	settings := &fakeSettingsRepo{
 		settings: &port.TenantSettings{
 			TenantID:        tenantID,
 			EnabledChannels: []domain.Channel{domain.ChannelInApp},
@@ -289,9 +292,9 @@ func TestRouterService_ProcessEvent_TenantGate_AllowsBillingForTrialExpired(t *t
 func TestRouterService_ProcessEvent_SettingsError_PropagatesError(t *testing.T) {
 	t.Parallel()
 	tenantID := uuid.New()
-	inbox := &stubInbox{duplicate: false, callFn: true}
+	inbox := &fakeInbox{duplicate: false, callFn: true}
 	settingsErr := errors.New("settings repo unavailable")
-	settings := &stubSettingsRepo{err: settingsErr}
+	settings := &fakeSettingsRepo{err: settingsErr}
 	svc := newRouterSvcFull(inbox, settings, nil)
 
 	env := envWithTenant("auth.password_reset", tenantID)
@@ -324,8 +327,8 @@ func TestRouterService_IsAlwaysAllowedType_CoveredByTenantGate(t *testing.T) {
 		tc := tc
 		t.Run(tc.typeCode, func(t *testing.T) {
 			t.Parallel()
-			inbox := &stubInbox{duplicate: false, callFn: true}
-			settings := &stubSettingsRepo{
+			inbox := &fakeInbox{duplicate: false, callFn: true}
+			settings := &fakeSettingsRepo{
 				settings: &port.TenantSettings{
 					TenantID: tenantID, Status: "suspended",
 					EnabledChannels: []domain.Channel{domain.ChannelInApp},
@@ -357,7 +360,7 @@ func TestRouterService_IsAlwaysAllowedType_CoveredByTenantGate(t *testing.T) {
 func TestRouterService_ResolveTenantID_ValidUUID(t *testing.T) {
 	t.Parallel()
 	tenantID := uuid.New()
-	inbox := &stubInbox{duplicate: true} // duplicate → early return after inbox call
+	inbox := &fakeInbox{duplicate: true} // duplicate → early return after inbox call
 	svc := newRouterSvc(inbox)
 
 	env := envWithTenant("", tenantID)
@@ -373,7 +376,7 @@ func TestRouterService_ResolveTenantID_ValidUUID(t *testing.T) {
 func TestRouterService_MultipleConsumers_IndependentQueues(t *testing.T) {
 	t.Parallel()
 	tenantID := uuid.New()
-	inbox := &stubInbox{duplicate: false, err: errors.New("stop after inbox")}
+	inbox := &fakeInbox{duplicate: false, err: errors.New("stop after inbox")}
 	svc := newRouterSvc(inbox)
 
 	env1 := envWithTenant("auth.password_reset", tenantID)
@@ -389,11 +392,9 @@ func TestRouterService_MultipleConsumers_IndependentQueues(t *testing.T) {
 	assert.Equal(t, env2.ID, inbox.calls[1].eventID)
 }
 
-// Compile-time guard: stubSettingsRepo must implement port.SettingsRepository.
-var _ port.SettingsRepository = (*stubSettingsRepo)(nil)
-
-// Compile-time guard: stubIAMClient must implement port.IAMOrgMClient.
-var _ port.IAMOrgMClient = (*stubIAMClient)(nil)
+// Compile-time guards: fake types must satisfy their port interfaces.
+var _ port.SettingsRepository = (*fakeSettingsRepo)(nil)
+var _ port.IAMOrgMClient = (*fakeIAMClient)(nil)
 
 // Unused — kept to satisfy the import of "time" for future tests.
 var _ = time.Second

@@ -5,15 +5,15 @@ package unit_test
 //
 // All tests in this file are pure-unit (no Docker, no network, no DB).
 // They drive the consumers through a *service.RouterService wired with a
-// stub Inbox whose ProcessOnce behaviour is fully controlled by the test.
+// fake Inbox whose ProcessOnce behaviour is fully controlled by the test.
 //
 // Design note: RouterService is a concrete struct, not an interface, so we
-// cannot swap it out. Instead we wire it with a stubInbox whose ProcessOnce
+// cannot swap it out. Instead we wire it with a fakeInbox whose ProcessOnce
 // method ignores the fn callback and returns whatever the test configures.
 // This lets us exercise:
-//   - processOnce returning nil      → stubInbox returns (false, nil) with fn skipped
-//   - processOnce returning nil      → stubInbox returns (true, nil)  → ErrDedup path
-//   - processOnce propagating error  → stubInbox returns (false, err)
+//   - processOnce returning nil      → fakeInbox returns (false, nil) with fn skipped
+//   - processOnce returning nil      → fakeInbox returns (true, nil)  → ErrDedup path
+//   - processOnce propagating error  → fakeInbox returns (false, err)
 //
 // The envelope must carry a valid TenantID (UUID) so that resolveTenantID in
 // RouterService does not short-circuit with an ack-as-no-op before calling the
@@ -31,16 +31,17 @@ import (
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/notification-router/internal/adapter/inbound/consumer"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/notification-router/internal/core/domain"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/notification-router/internal/core/port"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/notification-router/internal/core/service"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-events/v2/pkg/events"
 )
 
-// ── stub Inbox ────────────────────────────────────────────────────────────────
+// ── fakeInbox ─────────────────────────────────────────────────────────────────
 
-// stubInbox implements port.Inbox. ProcessOnce records the call metadata and
+// fakeInbox implements port.Inbox. ProcessOnce records the call metadata and
 // returns the pre-configured (duplicate, err) pair without calling fn.
 // Setting callFn=true makes it call fn so tests can verify callback paths.
-type stubInbox struct {
+type fakeInbox struct {
 	duplicate bool
 	err       error
 	callFn    bool
@@ -48,13 +49,16 @@ type stubInbox struct {
 	calls []inboxCall
 }
 
+// Compile-time guard: fakeInbox must satisfy port.Inbox.
+var _ port.Inbox = (*fakeInbox)(nil)
+
 type inboxCall struct {
 	consumer  string
 	eventID   string
 	eventType string
 }
 
-func (s *stubInbox) ProcessOnce(ctx context.Context, consumerName, eventID, eventType string, fn func(txCtx context.Context) error) (bool, error) {
+func (s *fakeInbox) ProcessOnce(ctx context.Context, consumerName, eventID, eventType string, fn func(txCtx context.Context) error) (bool, error) {
 	s.calls = append(s.calls, inboxCall{
 		consumer:  consumerName,
 		eventID:   eventID,
@@ -73,10 +77,10 @@ func (s *stubInbox) ProcessOnce(ctx context.Context, consumerName, eventID, even
 
 // ── helpers ───────────────────────────────────────────────────────────────────
 
-// newRouterSvc constructs a *service.RouterService wired with a stub inbox.
+// newRouterSvc constructs a *service.RouterService wired with a fake inbox.
 // All other port dependencies are left nil — they are never reached when the
-// stubInbox does not call fn.
-func newRouterSvc(inbox *stubInbox) *service.RouterService {
+// fakeInbox does not call fn.
+func newRouterSvc(inbox *fakeInbox) *service.RouterService {
 	return service.New(service.Config{
 		Inbox: inbox,
 	})
@@ -95,7 +99,28 @@ func newEnv(eventType string) events.Envelope[json.RawMessage] {
 	}
 }
 
-// ── AuthConsumer ──────────────────────────────────────────────────────────────
+// ── auth consumer ──────────────────────────────────────────────────────────────
+
+func TestAuthConsumer_Handle_EachKnownEventType(t *testing.T) {
+	t.Parallel()
+	knownTypes := []string{"PasswordReset", "MFAEnrolled", "AccountLockedOut"}
+	for _, evtType := range knownTypes {
+		evtType := evtType
+		t.Run(evtType, func(t *testing.T) {
+			t.Parallel()
+			inbox := &fakeInbox{duplicate: false, err: nil}
+			svc := newRouterSvc(inbox)
+			c := consumer.NewAuthConsumer(svc, nil)
+			env := newEnv(evtType)
+
+			err := c.Handle(context.Background(), env)
+
+			require.NoError(t, err)
+			require.Len(t, inbox.calls, 1, "processOnce should have called inbox.ProcessOnce once")
+			assert.Equal(t, evtType, inbox.calls[0].eventType)
+		})
+	}
+}
 
 func TestAuthConsumer_Handle_KnownTypes(t *testing.T) {
 	t.Parallel()
@@ -104,7 +129,7 @@ func TestAuthConsumer_Handle_KnownTypes(t *testing.T) {
 		evtType := evtType
 		t.Run(evtType, func(t *testing.T) {
 			t.Parallel()
-			inbox := &stubInbox{duplicate: false, err: nil}
+			inbox := &fakeInbox{duplicate: false, err: nil}
 			svc := newRouterSvc(inbox)
 			c := consumer.NewAuthConsumer(svc, nil)
 			env := newEnv(evtType)
@@ -120,7 +145,7 @@ func TestAuthConsumer_Handle_KnownTypes(t *testing.T) {
 
 func TestAuthConsumer_Handle_UnknownType(t *testing.T) {
 	t.Parallel()
-	inbox := &stubInbox{duplicate: false, err: nil}
+	inbox := &fakeInbox{duplicate: false, err: nil}
 	svc := newRouterSvc(inbox)
 	c := consumer.NewAuthConsumer(svc, nil)
 	env := newEnv("UnknownAuthEvent")
@@ -151,7 +176,7 @@ func TestBillingConsumer_Handle_KnownTypes(t *testing.T) {
 		evtType := evtType
 		t.Run(evtType, func(t *testing.T) {
 			t.Parallel()
-			inbox := &stubInbox{duplicate: false, err: nil}
+			inbox := &fakeInbox{duplicate: false, err: nil}
 			svc := newRouterSvc(inbox)
 			c := consumer.NewBillingConsumer(svc, nil)
 			env := newEnv(evtType)
@@ -167,7 +192,7 @@ func TestBillingConsumer_Handle_KnownTypes(t *testing.T) {
 
 func TestBillingConsumer_Handle_UnknownType(t *testing.T) {
 	t.Parallel()
-	inbox := &stubInbox{duplicate: false, err: nil}
+	inbox := &fakeInbox{duplicate: false, err: nil}
 	svc := newRouterSvc(inbox)
 	c := consumer.NewBillingConsumer(svc, nil)
 	env := newEnv("BillingEventDoesNotExist")
@@ -192,7 +217,7 @@ func TestDelegationConsumer_Handle_KnownTypes(t *testing.T) {
 		evtType := evtType
 		t.Run(evtType, func(t *testing.T) {
 			t.Parallel()
-			inbox := &stubInbox{duplicate: false, err: nil}
+			inbox := &fakeInbox{duplicate: false, err: nil}
 			svc := newRouterSvc(inbox)
 			c := consumer.NewDelegationConsumer(svc, nil)
 			env := newEnv(evtType)
@@ -208,7 +233,7 @@ func TestDelegationConsumer_Handle_KnownTypes(t *testing.T) {
 
 func TestDelegationConsumer_Handle_UnknownType(t *testing.T) {
 	t.Parallel()
-	inbox := &stubInbox{duplicate: false, err: nil}
+	inbox := &fakeInbox{duplicate: false, err: nil}
 	svc := newRouterSvc(inbox)
 	c := consumer.NewDelegationConsumer(svc, nil)
 	env := newEnv("DelegationNotAReal")
@@ -234,7 +259,7 @@ func TestLLMConsumer_Handle_KnownTypes(t *testing.T) {
 		evtType := evtType
 		t.Run(evtType, func(t *testing.T) {
 			t.Parallel()
-			inbox := &stubInbox{duplicate: false, err: nil}
+			inbox := &fakeInbox{duplicate: false, err: nil}
 			svc := newRouterSvc(inbox)
 			c := consumer.NewLLMConsumer(svc, nil)
 			env := newEnv(evtType)
@@ -250,7 +275,7 @@ func TestLLMConsumer_Handle_KnownTypes(t *testing.T) {
 
 func TestLLMConsumer_Handle_UnknownType(t *testing.T) {
 	t.Parallel()
-	inbox := &stubInbox{duplicate: false, err: nil}
+	inbox := &fakeInbox{duplicate: false, err: nil}
 	svc := newRouterSvc(inbox)
 	c := consumer.NewLLMConsumer(svc, nil)
 	env := newEnv("LLMEventUnknown")
@@ -278,7 +303,7 @@ func TestMembershipConsumer_Handle_KnownTypes(t *testing.T) {
 		evtType := evtType
 		t.Run(evtType, func(t *testing.T) {
 			t.Parallel()
-			inbox := &stubInbox{duplicate: false, err: nil}
+			inbox := &fakeInbox{duplicate: false, err: nil}
 			svc := newRouterSvc(inbox)
 			c := consumer.NewMembershipConsumer(svc, nil)
 			env := newEnv(evtType)
@@ -294,7 +319,7 @@ func TestMembershipConsumer_Handle_KnownTypes(t *testing.T) {
 
 func TestMembershipConsumer_Handle_UnknownType(t *testing.T) {
 	t.Parallel()
-	inbox := &stubInbox{duplicate: false, err: nil}
+	inbox := &fakeInbox{duplicate: false, err: nil}
 	svc := newRouterSvc(inbox)
 	c := consumer.NewMembershipConsumer(svc, nil)
 	env := newEnv("MembershipUnknownEvent")
@@ -318,7 +343,7 @@ func TestTenantConsumer_Handle_KnownTypes(t *testing.T) {
 		evtType := evtType
 		t.Run(evtType, func(t *testing.T) {
 			t.Parallel()
-			inbox := &stubInbox{duplicate: false, err: nil}
+			inbox := &fakeInbox{duplicate: false, err: nil}
 			svc := newRouterSvc(inbox)
 			c := consumer.NewTenantConsumer(svc, nil)
 			env := newEnv(evtType)
@@ -334,7 +359,7 @@ func TestTenantConsumer_Handle_KnownTypes(t *testing.T) {
 
 func TestTenantConsumer_Handle_UnknownType(t *testing.T) {
 	t.Parallel()
-	inbox := &stubInbox{duplicate: false, err: nil}
+	inbox := &fakeInbox{duplicate: false, err: nil}
 	svc := newRouterSvc(inbox)
 	c := consumer.NewTenantConsumer(svc, nil)
 	env := newEnv("TenantUnknownEvent")
@@ -371,7 +396,7 @@ func TestTenderConsumer_Handle_KnownTypes(t *testing.T) {
 		evtType := evtType
 		t.Run(evtType, func(t *testing.T) {
 			t.Parallel()
-			inbox := &stubInbox{duplicate: false, err: nil}
+			inbox := &fakeInbox{duplicate: false, err: nil}
 			svc := newRouterSvc(inbox)
 			c := consumer.NewTenderConsumer(svc, nil)
 			env := newEnv(evtType)
@@ -387,7 +412,7 @@ func TestTenderConsumer_Handle_KnownTypes(t *testing.T) {
 
 func TestTenderConsumer_Handle_UnknownType(t *testing.T) {
 	t.Parallel()
-	inbox := &stubInbox{duplicate: false, err: nil}
+	inbox := &fakeInbox{duplicate: false, err: nil}
 	svc := newRouterSvc(inbox)
 	c := consumer.NewTenderConsumer(svc, nil)
 	env := newEnv("TenderUnknownEvent")
@@ -404,7 +429,7 @@ func TestUserConsumer_Handle_KnownTypes(t *testing.T) {
 	t.Parallel()
 	t.Run("UserUpdated", func(t *testing.T) {
 		t.Parallel()
-		inbox := &stubInbox{duplicate: false, err: nil}
+		inbox := &fakeInbox{duplicate: false, err: nil}
 		svc := newRouterSvc(inbox)
 		c := consumer.NewUserConsumer(svc, nil)
 		env := newEnv("UserUpdated")
@@ -419,7 +444,7 @@ func TestUserConsumer_Handle_KnownTypes(t *testing.T) {
 
 func TestUserConsumer_Handle_UnknownType(t *testing.T) {
 	t.Parallel()
-	inbox := &stubInbox{duplicate: false, err: nil}
+	inbox := &fakeInbox{duplicate: false, err: nil}
 	svc := newRouterSvc(inbox)
 	c := consumer.NewUserConsumer(svc, nil)
 	env := newEnv("UserDeleted")
@@ -445,7 +470,7 @@ func TestWorkflowConsumer_Handle_KnownTypes(t *testing.T) {
 		evtType := evtType
 		t.Run(evtType, func(t *testing.T) {
 			t.Parallel()
-			inbox := &stubInbox{duplicate: false, err: nil}
+			inbox := &fakeInbox{duplicate: false, err: nil}
 			svc := newRouterSvc(inbox)
 			c := consumer.NewWorkflowConsumer(svc, nil)
 			env := newEnv(evtType)
@@ -461,7 +486,7 @@ func TestWorkflowConsumer_Handle_KnownTypes(t *testing.T) {
 
 func TestWorkflowConsumer_Handle_UnknownType(t *testing.T) {
 	t.Parallel()
-	inbox := &stubInbox{duplicate: false, err: nil}
+	inbox := &fakeInbox{duplicate: false, err: nil}
 	svc := newRouterSvc(inbox)
 	c := consumer.NewWorkflowConsumer(svc, nil)
 	env := newEnv("WorkflowUnknownEvent")
@@ -472,14 +497,119 @@ func TestWorkflowConsumer_Handle_UnknownType(t *testing.T) {
 	require.Len(t, inbox.calls, 1)
 }
 
-// ── dedup.go behaviour (via Handle) ──────────────────────────────────────────
+// TestAllConsumers_UnknownEventType_AckedAsNoOp is a table-driven test that
+// verifies every one of the 9 consumers silently acks an unknown event type
+// (returns nil, hits inbox exactly once).
+func TestAllConsumers_UnknownEventType_AckedAsNoOp(t *testing.T) {
+	t.Parallel()
+
+	type consumerCase struct {
+		name    string
+		factory func(svc *service.RouterService) interface {
+			Handle(context.Context, events.Envelope[json.RawMessage]) error
+		}
+	}
+
+	cases := []consumerCase{
+		{
+			name: "auth",
+			factory: func(svc *service.RouterService) interface {
+				Handle(context.Context, events.Envelope[json.RawMessage]) error
+			} {
+				return consumer.NewAuthConsumer(svc, nil)
+			},
+		},
+		{
+			name: "billing",
+			factory: func(svc *service.RouterService) interface {
+				Handle(context.Context, events.Envelope[json.RawMessage]) error
+			} {
+				return consumer.NewBillingConsumer(svc, nil)
+			},
+		},
+		{
+			name: "delegation",
+			factory: func(svc *service.RouterService) interface {
+				Handle(context.Context, events.Envelope[json.RawMessage]) error
+			} {
+				return consumer.NewDelegationConsumer(svc, nil)
+			},
+		},
+		{
+			name: "llm",
+			factory: func(svc *service.RouterService) interface {
+				Handle(context.Context, events.Envelope[json.RawMessage]) error
+			} {
+				return consumer.NewLLMConsumer(svc, nil)
+			},
+		},
+		{
+			name: "membership",
+			factory: func(svc *service.RouterService) interface {
+				Handle(context.Context, events.Envelope[json.RawMessage]) error
+			} {
+				return consumer.NewMembershipConsumer(svc, nil)
+			},
+		},
+		{
+			name: "tenant",
+			factory: func(svc *service.RouterService) interface {
+				Handle(context.Context, events.Envelope[json.RawMessage]) error
+			} {
+				return consumer.NewTenantConsumer(svc, nil)
+			},
+		},
+		{
+			name: "tender",
+			factory: func(svc *service.RouterService) interface {
+				Handle(context.Context, events.Envelope[json.RawMessage]) error
+			} {
+				return consumer.NewTenderConsumer(svc, nil)
+			},
+		},
+		{
+			name: "user",
+			factory: func(svc *service.RouterService) interface {
+				Handle(context.Context, events.Envelope[json.RawMessage]) error
+			} {
+				return consumer.NewUserConsumer(svc, nil)
+			},
+		},
+		{
+			name: "workflow",
+			factory: func(svc *service.RouterService) interface {
+				Handle(context.Context, events.Envelope[json.RawMessage]) error
+			} {
+				return consumer.NewWorkflowConsumer(svc, nil)
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			inbox := &fakeInbox{duplicate: false, err: nil}
+			svc := newRouterSvc(inbox)
+			c := tc.factory(svc)
+			env := newEnv("CompletelyUnknownEventType")
+
+			err := c.Handle(context.Background(), env)
+
+			require.NoError(t, err, "consumer %s must ack unknown event types as no-op", tc.name)
+			require.Len(t, inbox.calls, 1, "consumer %s must call inbox exactly once for unknown events", tc.name)
+		})
+	}
+}
+
+// ── dedup behaviour ────────────────────────────────────────────────────────────
 
 // TestProcessOnce_NilOnSuccess asserts that Handle returns nil when
 // ProcessEvent succeeds (inbox returns duplicate=false, err=nil).
 func TestProcessOnce_NilOnSuccess(t *testing.T) {
 	t.Parallel()
-	// stubInbox: not duplicate, no error → ProcessEvent returns nil.
-	inbox := &stubInbox{duplicate: false, err: nil}
+	// fakeInbox: not duplicate, no error → ProcessEvent returns nil.
+	inbox := &fakeInbox{duplicate: false, err: nil}
 	svc := newRouterSvc(inbox)
 	c := consumer.NewAuthConsumer(svc, nil)
 
@@ -494,8 +624,8 @@ func TestProcessOnce_NilOnSuccess(t *testing.T) {
 // call is a no-op in tests (Prometheus vars are nil) so there is no panic.
 func TestProcessOnce_NilOnErrDedup(t *testing.T) {
 	t.Parallel()
-	// stubInbox: duplicate=true → ProcessEvent returns domain.ErrDedup.
-	inbox := &stubInbox{duplicate: true, err: nil}
+	// fakeInbox: duplicate=true → ProcessEvent returns domain.ErrDedup.
+	inbox := &fakeInbox{duplicate: true, err: nil}
 	svc := newRouterSvc(inbox)
 	c := consumer.NewAuthConsumer(svc, nil)
 
@@ -511,7 +641,7 @@ func TestProcessOnce_NilOnErrDedup(t *testing.T) {
 func TestProcessOnce_PropagatesOtherErrors(t *testing.T) {
 	t.Parallel()
 	boom := errors.New("transient db error")
-	inbox := &stubInbox{duplicate: false, err: boom}
+	inbox := &fakeInbox{duplicate: false, err: boom}
 	svc := newRouterSvc(inbox)
 	c := consumer.NewAuthConsumer(svc, nil)
 
@@ -526,7 +656,7 @@ func TestProcessOnce_PropagatesOtherErrors(t *testing.T) {
 // behaviour is not consumer-specific.
 func TestProcessOnce_ErrDedupIsNotPropagated(t *testing.T) {
 	t.Parallel()
-	inbox := &stubInbox{duplicate: true, err: nil}
+	inbox := &fakeInbox{duplicate: true, err: nil}
 	svc := newRouterSvc(inbox)
 	c := consumer.NewBillingConsumer(svc, nil)
 
@@ -540,7 +670,7 @@ func TestProcessOnce_ErrDedupIsNotPropagated(t *testing.T) {
 func TestProcessOnce_PropagatesErrorFromLLMConsumer(t *testing.T) {
 	t.Parallel()
 	sentinel := errors.New("sentinel-llm-error")
-	inbox := &stubInbox{duplicate: false, err: sentinel}
+	inbox := &fakeInbox{duplicate: false, err: sentinel}
 	svc := newRouterSvc(inbox)
 	c := consumer.NewLLMConsumer(svc, nil)
 
@@ -557,7 +687,7 @@ func TestProcessOnce_PropagatesErrorFromLLMConsumer(t *testing.T) {
 // This covers the resolveTenantID early-return in RouterService.ProcessEvent.
 func TestHandle_MissingTenantID(t *testing.T) {
 	t.Parallel()
-	inbox := &stubInbox{duplicate: false, err: nil}
+	inbox := &fakeInbox{duplicate: false, err: nil}
 	svc := newRouterSvc(inbox)
 	c := consumer.NewAuthConsumer(svc, nil)
 
@@ -577,7 +707,7 @@ func TestHandle_MissingTenantID(t *testing.T) {
 	assert.Empty(t, inbox.calls, "inbox should not be called when tenant_id is missing")
 }
 
-// ── known_sources.go constants ────────────────────────────────────────────────
+// ── known_sources constants ─────────────────────────────────────────────────
 
 // knownSourceConstants is a snapshot of the exported constants in known_sources.go.
 // Tests assert each is non-empty and that all are distinct strings.
@@ -661,4 +791,44 @@ func TestKnownSources_ErrDedupSentinel(t *testing.T) {
 	t.Parallel()
 	assert.NotNil(t, domain.ErrDedup)
 	assert.NotEmpty(t, domain.ErrDedup.Error())
+}
+
+// TestKnownSources_AllDistinctNonEmpty verifies that every source constant is a
+// non-empty string and that no two constants from distinct upstream services
+// share the same value. Constants that intentionally share a value (because
+// they map to the same upstream service bus) are listed in intentionalShared.
+func TestKnownSources_AllDistinctNonEmpty(t *testing.T) {
+	t.Parallel()
+
+	all := []struct {
+		name  string
+		value string
+	}{
+		{"SourceIAMAuth", consumer.SourceIAMAuth},
+		{"SourceIAMMembership", consumer.SourceIAMMembership},
+		{"SourceIAMTenant", consumer.SourceIAMTenant},
+		{"SourceIAMUser", consumer.SourceIAMUser},
+		{"SourceIAMDelegation", consumer.SourceIAMDelegation},
+		{"SourceWorkflow", consumer.SourceWorkflow},
+		{"SourceTender", consumer.SourceTender},
+		{"SourceCommercialBilling", consumer.SourceCommercialBilling},
+		{"SourceCommercialUsageMetering", consumer.SourceCommercialUsageMetering},
+		{"SourceLLM", consumer.SourceLLM},
+	}
+
+	// Values intentionally shared because they originate from the same upstream
+	// service bus (SourceIAMMembership and SourceIAMTenant both use the IAM
+	// membership topic).
+	intentionalShared := map[string]bool{
+		consumer.SourceIAMMembership: true,
+	}
+
+	seen := make(map[string]string) // value → first constant name
+	for _, s := range all {
+		assert.NotEmpty(t, s.value, "source constant %s must not be empty", s.name)
+		if first, dup := seen[s.value]; dup && !intentionalShared[s.value] {
+			t.Errorf("unexpected collision: %s and %s both have value %q — add to intentionalShared if deliberate", first, s.name, s.value)
+		}
+		seen[s.value] = s.name
+	}
 }

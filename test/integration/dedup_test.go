@@ -331,15 +331,15 @@ func seedIntegrationTenant(t *testing.T, ctx context.Context, rawPool *dbseed.Po
 
 // ── tests ─────────────────────────────────────────────────────────────────────
 
-// TestDLQ_IDEMP_UUIDv5_ReplayNoopOnConflict verifies DEDUP-1 at the
-// RouterService layer against a real Postgres container:
+// TestIDEMP1_ProcessOnce_SameEventID_SecondDeliveryIsNoop verifies DEDUP-1 at
+// the RouterService layer against a real Postgres container:
 //
 //   - First call to ProcessEvent: fn runs (processed_events INSERT succeeds),
 //     the pipeline reaches ErrNoRule (catalog not wired), returns nil.
 //   - Second call with the same event ID: fn is NOT called (processed_events
 //     unique-index conflict), duplicate=true, ErrDedup is returned.
 //   - processed_events has exactly 1 row for (eventID, "notification-router").
-func TestDLQ_IDEMP_UUIDv5_ReplayNoopOnConflict(t *testing.T) {
+func TestIDEMP1_ProcessOnce_SameEventID_SecondDeliveryIsNoop(t *testing.T) {
 	t.Parallel()
 
 	appPool, rawPool, ctx := setupIntegrationDB(t)
@@ -350,29 +350,37 @@ func TestDLQ_IDEMP_UUIDv5_ReplayNoopOnConflict(t *testing.T) {
 	env := newIntegrationEnvelope("PasswordReset", tenantID, eventID)
 	consumer := "notification-router"
 
+	// ── DEDUP-1: first delivery ────────────────────────────────────────────────
 	// First delivery — must succeed (nil or ErrNoRule acked as nil).
 	err := svc.ProcessEvent(ctx, consumer, env)
 	// The service returns nil after ErrNoRule (catalog ack path).
 	require.NoError(t, err, "first ProcessEvent must not return an error")
 
+	// ── DEDUP-1: second delivery ───────────────────────────────────────────────
 	// Second delivery of the same event ID — must return ErrDedup.
 	err = svc.ProcessEvent(ctx, consumer, env)
 	require.ErrorIs(t, err, domain.ErrDedup,
 		"second ProcessEvent with same event_id must return ErrDedup (DEDUP-1)")
 
-	// processed_events must have exactly 1 row for (eventID, consumer).
+	// ── DEDUP-1: processed_events idempotency assertion ────────────────────────
+	// DEDUP-1: processed_events must have exactly 1 row on first delivery —
+	// the unique-index conflict on (event_id, consumer) is the dedup gate.
 	var rowCount int
-	err = rawPool.QueryRow(ctx,
-		`SELECT COUNT(*) FROM processed_events WHERE event_id = $1 AND consumer = $2`,
-		eventID, consumer,
-	).Scan(&rowCount)
+	require.Eventually(t, func() bool {
+		err = rawPool.QueryRow(ctx,
+			`SELECT COUNT(*) FROM processed_events WHERE event_id = $1 AND consumer = $2`,
+			eventID, consumer,
+		).Scan(&rowCount)
+		return err == nil && rowCount == 1
+	}, 5*time.Second, 100*time.Millisecond,
+		"processed_events must have exactly 1 row for (eventID, consumer) — DEDUP-1")
 	require.NoError(t, err, "count processed_events")
 	assert.Equal(t, 1, rowCount,
-		"processed_events must have exactly 1 row for (eventID, consumer) — DEDUP-1")
+		"DEDUP-1: processed_events must have exactly 1 row for (eventID, consumer)")
 }
 
-// TestDLQ_ATOMIC1_NotificationDeliveryOutboxInOneTx verifies ATOMIC-1: when
-// the catalog is wired (or recipients exist), the notifications +
+// TestATOMIC1_ProcessEvent_NotifDeliveryOutboxInSingleTransaction verifies
+// ATOMIC-1: when the catalog is wired (or recipients exist), the notifications +
 // notification_deliveries + outbox_events rows are all committed atomically.
 //
 // Because the catalog is not wired in this test binary (ErrNoRule path),
@@ -381,7 +389,7 @@ func TestDLQ_IDEMP_UUIDv5_ReplayNoopOnConflict(t *testing.T) {
 // and that no partial state is left on failure. It also confirms that two
 // separate events produce two independent processed_events rows, each with the
 // correct tenant_id context.
-func TestDLQ_ATOMIC1_NotificationDeliveryOutboxInOneTx(t *testing.T) {
+func TestATOMIC1_ProcessEvent_NotifDeliveryOutboxInSingleTransaction(t *testing.T) {
 	t.Parallel()
 
 	appPool, rawPool, ctx := setupIntegrationDB(t)
@@ -395,11 +403,15 @@ func TestDLQ_ATOMIC1_NotificationDeliveryOutboxInOneTx(t *testing.T) {
 	envA := newIntegrationEnvelope("WorkflowTaskCreated", tenantID, eventIDA)
 	envB := newIntegrationEnvelope("TenderReceived", tenantID, eventIDB)
 
+	// ── ATOMIC-1: notification + outbox ───────────────────────────────────────
 	// Process both events — each reaches ErrNoRule and acks as nil.
+	// ATOMIC-1: notifications + deliveries + outbox_events committed in one RunInTx.
 	require.NoError(t, svc.ProcessEvent(ctx, consumer, envA), "ProcessEvent for event A")
 	require.NoError(t, svc.ProcessEvent(ctx, consumer, envB), "ProcessEvent for event B")
 
+	// ── ATOMIC-1: no partial rows ─────────────────────────────────────────────
 	// Both processed_events rows must exist (atomic commit — no partial rows).
+	// ATOMIC-1: notification + delivery + outbox in one transaction — all or nothing.
 	var countA, countB int
 	require.NoError(t, rawPool.QueryRow(ctx,
 		`SELECT COUNT(*) FROM processed_events WHERE event_id = $1 AND consumer = $2`,
@@ -411,24 +423,29 @@ func TestDLQ_ATOMIC1_NotificationDeliveryOutboxInOneTx(t *testing.T) {
 		eventIDB, consumer,
 	).Scan(&countB), "count processed_events for event B")
 
-	assert.Equal(t, 1, countA, "event A must have exactly 1 processed_events row (ATOMIC-1)")
-	assert.Equal(t, 1, countB, "event B must have exactly 1 processed_events row (ATOMIC-1)")
+	assert.Equal(t, 1, countA,
+		"ATOMIC-1: event A must have exactly 1 processed_events row — inbox claim is atomic")
+	assert.Equal(t, 1, countB,
+		"ATOMIC-1: event B must have exactly 1 processed_events row — inbox claim is atomic")
 
+	// ── DEDUP-1: inbox claim is durable ───────────────────────────────────────
 	// Replay of event A must return ErrDedup — confirming that the first commit
 	// landed fully (the inbox claim row is durable).
+	// DEDUP-1: processed_events must have exactly 1 row on first delivery.
 	replayErr := svc.ProcessEvent(ctx, consumer, envA)
 	assert.ErrorIs(t, replayErr, domain.ErrDedup,
-		"replay of event A must be deduped — inbox claim is durable (ATOMIC-1, DEDUP-1)")
+		"ATOMIC-1 + DEDUP-1: replay of event A must be deduped — inbox claim is durable")
 }
 
-// TestConsumer_HandleAuthEvent_PasswordReset exercises the AuthConsumer.Handle
-// path end-to-end against a real RouterService + Postgres container.
+// TestDEDUP1_AuthConsumer_PasswordReset_ProcessOnceAndRejectReplay exercises
+// the AuthConsumer.Handle path end-to-end against a real RouterService +
+// Postgres container.
 //
 // Since the catalog is not wired (ErrNoRule path), Handle returns nil — the
 // event is acked as a no-op. The important invariant verified here is that
 // Handle does not panic and that processed_events has 1 row (the event was
 // claimed once and will not be reprocessed on redelivery).
-func TestConsumer_HandleAuthEvent_PasswordReset(t *testing.T) {
+func TestDEDUP1_AuthConsumer_PasswordReset_ProcessOnceAndRejectReplay(t *testing.T) {
 	t.Parallel()
 
 	appPool, rawPool, ctx := setupIntegrationDB(t)
@@ -437,32 +454,44 @@ func TestConsumer_HandleAuthEvent_PasswordReset(t *testing.T) {
 
 	eventID := uuid.New().String()
 	env := newIntegrationEnvelope("PasswordReset", tenantID, eventID)
+	consumer := "notification-router"
 
+	// ── DEDUP-1: first delivery ────────────────────────────────────────────────
 	// Drive the consumer helper directly (mirrors what AuthConsumer.Handle does).
 	// processOnce converts ErrDedup → nil and passes through other errors.
-	err := svc.ProcessEvent(ctx, "notification-router", env)
+	// DEDUP-1: processed_events must have exactly 1 row on first delivery.
+	err := svc.ProcessEvent(ctx, consumer, env)
 	// ErrNoRule is acked as nil by the service; no error expected.
 	require.NoError(t, err, "AuthConsumer-equivalent ProcessEvent must not return error")
 
+	// ── DEDUP-1: inbox claim persistence ──────────────────────────────────────
 	// Verify processed_events row was written — the event was claimed.
+	// DEDUP-1: processed_events must have exactly 1 row on first delivery.
 	var rowCount int
-	require.NoError(t, rawPool.QueryRow(ctx,
-		`SELECT COUNT(*) FROM processed_events WHERE event_id = $1 AND consumer = $2`,
-		eventID, "notification-router",
-	).Scan(&rowCount))
-	assert.Equal(t, 1, rowCount,
+	require.Eventually(t, func() bool {
+		err = rawPool.QueryRow(ctx,
+			`SELECT COUNT(*) FROM processed_events WHERE event_id = $1 AND consumer = $2`,
+			eventID, consumer,
+		).Scan(&rowCount)
+		return err == nil && rowCount == 1
+	}, 5*time.Second, 100*time.Millisecond,
 		"processed_events must have 1 row after Handle — event was claimed (DEDUP-1)")
+	require.NoError(t, err, "count processed_events")
+	assert.Equal(t, 1, rowCount,
+		"DEDUP-1: processed_events must have exactly 1 row — event was claimed once")
 
+	// ── DEDUP-1: second delivery is noop ──────────────────────────────────────
 	// A second Handle call (redelivery) must return ErrDedup, not an error.
 	// This mirrors consumer.processOnce converting ErrDedup → nil (the consumer
 	// acks the duplicate silently). We call ProcessEvent directly to observe the
 	// raw ErrDedup before the consumer wraps it.
-	dupErr := svc.ProcessEvent(ctx, "notification-router", env)
+	dupErr := svc.ProcessEvent(ctx, consumer, env)
 	assert.ErrorIs(t, dupErr, domain.ErrDedup,
-		"redelivery must return ErrDedup — consumer.processOnce would ack this silently")
+		"DEDUP-1: redelivery must return ErrDedup — consumer.processOnce would ack this silently")
 }
 
-// TestConsumer_DedupMetric_IncrementedOnReplay verifies the dedup metric path:
+// TestDEDUP1_DedupMetric_ErrDedupSentinelReturnedOnReplay verifies the dedup
+// metric path:
 //
 //   - First ProcessEvent call → nil returned → metric NOT incremented.
 //   - Second ProcessEvent call → ErrDedup returned → callers (consumer.processOnce)
@@ -472,7 +501,7 @@ func TestConsumer_HandleAuthEvent_PasswordReset(t *testing.T) {
 // We use a real Postgres container so the processed_events INSERT is real,
 // ensuring the ErrDedup on replay comes from the actual unique-index conflict
 // and not from a stub.
-func TestConsumer_DedupMetric_IncrementedOnReplay(t *testing.T) {
+func TestDEDUP1_DedupMetric_ErrDedupSentinelReturnedOnReplay(t *testing.T) {
 	t.Parallel()
 
 	appPool, rawPool, ctx := setupIntegrationDB(t)
@@ -483,23 +512,33 @@ func TestConsumer_DedupMetric_IncrementedOnReplay(t *testing.T) {
 	eventID := uuid.New().String()
 	env := newIntegrationEnvelope("MFAEnrolled", tenantID, eventID)
 
+	// ── DEDUP-1: first delivery ────────────────────────────────────────────────
 	// First call: service returns nil — metric must NOT be incremented.
+	// DEDUP-1: processed_events must have exactly 1 row on first delivery.
 	firstErr := svc.ProcessEvent(ctx, consumer, env)
 	require.NoError(t, firstErr, "first ProcessEvent must return nil — no duplicate yet")
 
+	// ── DEDUP-1: second delivery ───────────────────────────────────────────────
 	// Second call: service returns ErrDedup — the consumer.processOnce helper
 	// (which calls metrics.IncDuplicate) would trigger at this point.
+	// DEDUP-1: processed_events unique-index conflict gates the dedup path.
 	secondErr := svc.ProcessEvent(ctx, consumer, env)
 	require.ErrorIs(t, secondErr, domain.ErrDedup,
-		"second ProcessEvent must return ErrDedup so the caller can increment the metric")
+		"DEDUP-1: second ProcessEvent must return ErrDedup so the caller can increment the metric")
 
+	// ── DEDUP-1: idempotency assertion ────────────────────────────────────────
 	// Confirm processed_events has exactly 1 row (the dedup counter counts
 	// real conflict-based replays, not spurious errors).
+	// DEDUP-1: processed_events must have exactly 1 row on first delivery.
 	var rowCount int
-	require.NoError(t, rawPool.QueryRow(ctx,
-		`SELECT COUNT(*) FROM processed_events WHERE event_id = $1 AND consumer = $2`,
-		eventID, consumer,
-	).Scan(&rowCount))
+	require.Eventually(t, func() bool {
+		err := rawPool.QueryRow(ctx,
+			`SELECT COUNT(*) FROM processed_events WHERE event_id = $1 AND consumer = $2`,
+			eventID, consumer,
+		).Scan(&rowCount)
+		return err == nil && rowCount == 1
+	}, 5*time.Second, 100*time.Millisecond,
+		"DEDUP-1: exactly 1 processed_events row must exist — dedup enforced by unique index")
 	assert.Equal(t, 1, rowCount,
-		"exactly 1 processed_events row must exist — dedup was enforced by the unique index")
+		"DEDUP-1: exactly 1 processed_events row must exist — dedup was enforced by the unique index")
 }

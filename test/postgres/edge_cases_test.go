@@ -13,7 +13,11 @@ import (
 
 	pgadapter "github.com/BCBP-SOLUTIONS-FZC-LLC/notification-router/internal/adapter/outbound/postgres"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/notification-router/internal/core/domain"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/notification-router/internal/core/port"
 )
+
+// Compile-time guard: fakeOutbox must satisfy port.EventPublisher.
+var _ port.EventPublisher = (*fakeOutbox)(nil)
 
 // TestDeliveryRepo_InsertBatch_InvalidChannelEnum covers the error-return path
 // in InsertBatch: when the INSERT fails (invalid enum value → not-null
@@ -73,7 +77,7 @@ func TestInboxRepository_ProcessOnce_FnError(t *testing.T) {
 	const consumer = "notification-router"
 	eventID := uuid.NewString()
 
-	outboxPub := &captureOutboxPub{}
+	outboxPub := &fakeOutbox{}
 	repo := pgadapter.NewInboxRepository(appPool, outboxPub)
 
 	fnErr := errSentinel("fn deliberate error")
@@ -97,10 +101,10 @@ type errSentinel string
 
 func (e errSentinel) Error() string { return string(e) }
 
-// captureOutboxPub implements port.EventPublisher as a no-op capture sink.
-type captureOutboxPub struct{}
+// fakeOutbox implements port.EventPublisher as a no-op capture sink.
+type fakeOutbox struct{}
 
-func (c *captureOutboxPub) Enqueue(_ context.Context, _ domain.DomainEvent) error { return nil }
-func (c *captureOutboxPub) EnqueueOrdered(_ context.Context, _ domain.DomainEvent, _ string) error {
+func (f *fakeOutbox) Enqueue(_ context.Context, _ domain.DomainEvent) error { return nil }
+func (f *fakeOutbox) EnqueueOrdered(_ context.Context, _ domain.DomainEvent, _ string) error {
 	return nil
 }

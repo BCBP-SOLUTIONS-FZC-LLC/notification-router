@@ -26,44 +26,44 @@ import (
 )
 
 // ---------------------------------------------------------------------------
-// capturePublisher — fake port.EventPublisher for test isolation
+// captureOutbox — fake port.EventPublisher for test isolation
 // ---------------------------------------------------------------------------
 
-// capturePublisher records every Enqueue / EnqueueOrdered call without
+// captureOutbox records every Enqueue / EnqueueOrdered call without
 // performing any real outbox write. Tests inject it into NewInboxRepository
 // so that fn can call port.EventPublisherFromContext(txCtx) without an error,
 // and callers can assert on recorded calls when needed.
-type capturePublisher struct {
+type captureOutbox struct {
 	mu    sync.Mutex
-	calls []capturedCall
+	calls []capturedEnqueue
 }
 
-type capturedCall struct {
+type capturedEnqueue struct {
 	event    domain.DomainEvent
 	orderKey string // empty for Enqueue, non-empty for EnqueueOrdered
 }
 
-func (c *capturePublisher) Enqueue(_ context.Context, evt domain.DomainEvent) error {
+func (c *captureOutbox) Enqueue(_ context.Context, evt domain.DomainEvent) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.calls = append(c.calls, capturedCall{event: evt})
+	c.calls = append(c.calls, capturedEnqueue{event: evt})
 	return nil
 }
 
-func (c *capturePublisher) EnqueueOrdered(_ context.Context, evt domain.DomainEvent, orderKey string) error {
+func (c *captureOutbox) EnqueueOrdered(_ context.Context, evt domain.DomainEvent, orderKey string) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.calls = append(c.calls, capturedCall{event: evt, orderKey: orderKey})
+	c.calls = append(c.calls, capturedEnqueue{event: evt, orderKey: orderKey})
 	return nil
 }
 
-func (c *capturePublisher) count() int {
+func (c *captureOutbox) count() int {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return len(c.calls)
 }
 
-var _ port.EventPublisher = (*capturePublisher)(nil)
+var _ port.EventPublisher = (*captureOutbox)(nil)
 
 // ---------------------------------------------------------------------------
 // Tests
@@ -78,7 +78,7 @@ func TestIDEMP_UUIDv5_ReplayNoopOnConflict(t *testing.T) {
 	t.Parallel()
 
 	appPool, rawPool, ctx := setupTestDB(t)
-	pub := &capturePublisher{}
+	pub := &captureOutbox{}
 	repo := postgres.NewInboxRepository(appPool, pub)
 
 	eventID := uuid.New().String()
@@ -121,7 +121,7 @@ func TestIDEMP_DifferentConsumers(t *testing.T) {
 	t.Parallel()
 
 	appPool, rawPool, ctx := setupTestDB(t)
-	pub := &capturePublisher{}
+	pub := &captureOutbox{}
 	repo := postgres.NewInboxRepository(appPool, pub)
 
 	eventID := uuid.New().String()
@@ -166,7 +166,7 @@ func TestIDEMP_ConcurrentRace(t *testing.T) {
 	t.Parallel()
 
 	appPool, _, ctx := setupTestDB(t)
-	pub := &capturePublisher{}
+	pub := &captureOutbox{}
 	repo := postgres.NewInboxRepository(appPool, pub)
 
 	eventID := uuid.New().String()
@@ -202,7 +202,7 @@ func TestInboxRepository_Prune(t *testing.T) {
 	t.Parallel()
 
 	appPool, rawPool, ctx := setupTestDB(t)
-	pub := &capturePublisher{}
+	pub := &captureOutbox{}
 	repo := postgres.NewInboxRepository(appPool, pub)
 
 	consumer := "notification-router"

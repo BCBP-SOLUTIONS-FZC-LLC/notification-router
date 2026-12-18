@@ -128,7 +128,7 @@ func TestTxRunner_RunInTx_InjectsEventPublisher(t *testing.T) {
 
 	appPool, _, ctx := setupTestDB(t)
 
-	pub := &stubEventPublisher{}
+	pub := &fakeEventPublisher{}
 	runner := postgres.NewTxRunner(appPool, pub)
 
 	var gotPub port.EventPublisher
@@ -325,23 +325,26 @@ func TestLoggerAdapter_AllLevels(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// Stubs
+// Fakes
 // ---------------------------------------------------------------------------
 
-// stubEventPublisher is a minimal port.EventPublisher that records calls but
+// fakeEventPublisher is a minimal port.EventPublisher that records calls but
 // performs no outbox writes. Used to verify RunInTx injects the publisher into
 // txCtx without exercising the full outbox path.
-type stubEventPublisher struct {
+type fakeEventPublisher struct {
 	enqueueCalls        int
 	enqueueOrderedCalls int
 }
 
-func (s *stubEventPublisher) Enqueue(_ context.Context, _ domain.DomainEvent) error {
+// Compile-time guard: fakeEventPublisher must satisfy port.EventPublisher.
+var _ port.EventPublisher = (*fakeEventPublisher)(nil)
+
+func (s *fakeEventPublisher) Enqueue(_ context.Context, _ domain.DomainEvent) error {
 	s.enqueueCalls++
 	return nil
 }
 
-func (s *stubEventPublisher) EnqueueOrdered(_ context.Context, _ domain.DomainEvent, _ string) error {
+func (s *fakeEventPublisher) EnqueueOrdered(_ context.Context, _ domain.DomainEvent, _ string) error {
 	s.enqueueOrderedCalls++
 	return nil
 }
