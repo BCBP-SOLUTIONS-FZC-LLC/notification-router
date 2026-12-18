@@ -81,9 +81,9 @@ func main() {
 		Logger:       log,
 		ServiceName:  envOr("APP_NAME", "notification-router"),
 		BuildVersion: envOr("BUILD_VERSION", buildVersion),
-		// Notification domain. Environment is passed explicitly so metrics,
-		// traces and logs all carry the same value.
-		Domain:      "notification",
+		// Notifications domain (vocabulary: "notifications"). Environment is
+		// passed explicitly so metrics, traces and logs all carry the same value.
+		Domain:      "notifications",
 		Environment: appEnv,
 	}
 

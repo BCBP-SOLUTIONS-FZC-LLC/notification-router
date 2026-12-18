@@ -6,14 +6,15 @@
 //
 // Invariants exercised:
 //
-//	DEDUP-1  — ProcessOnce claims event in processed_events on first delivery.
-//	TENANT-GATE-1 — Suspended/trial_expired tenants block non-auth events.
+//	DEDUP-1       — ProcessOnce claims event in processed_events on first delivery.
+//	TENANT-GATE-1 — Suspended/trial_expired tenants block non-auth/billing/tenant events.
 //
 // Build tag: integration.
 // Run: go test -tags=integration ./test/integration/...
 package integration_test
 
 import (
+	"context"
 	"testing"
 
 	"github.com/google/uuid"
@@ -21,7 +22,34 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/notification-router/internal/core/domain"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/notification-router/test/dbseed"
 )
+
+// ── local seed helpers ────────────────────────────────────────────────────────
+
+// seedSuspendedTenant inserts a tenant_notification_settings row with
+// status='suspended' via the superuser pool and returns the new tenant UUID.
+// The status is embedded in the settings row so the service reads it from the
+// DB without calling the nop IAM I-17 client (which always errors).
+func seedSuspendedTenant(t *testing.T, ctx context.Context, rawPool *dbseed.Pool) uuid.UUID {
+	t.Helper()
+	tenantID := uuid.New()
+	_, err := rawPool.Exec(ctx, `
+		INSERT INTO tenant_notification_settings
+		  (tenant_id, enabled_channels, suppressed_types, min_urgency, status)
+		VALUES
+		  ($1,
+		   ARRAY['in_app','email','push','slack','teams']::notif_channel[],
+		   '{}',
+		   'normal',
+		   'suspended')`,
+		tenantID,
+	)
+	require.NoError(t, err, "seedSuspendedTenant: INSERT tenant_notification_settings")
+	return tenantID
+}
+
+// ── tests ─────────────────────────────────────────────────────────────────────
 
 // TestRouterService_IAMAuth_PasswordReset_HappyPath verifies the happy path
 // for a PasswordReset event processed against a real Postgres container:
@@ -66,14 +94,13 @@ func TestRouterService_IAMAuth_PasswordReset_HappyPath(t *testing.T) {
 //
 // The service returns nil after the gate blocks the event (the gate returns
 // domain.ErrTenantGate which is caught inside process() and acked as nil).
-// The IAM I-17 client is a nop that errors — the service falls back to the
-// settings row's cached Status field, which seedSuspendedTenant sets to
-// "suspended".
+// Because the nop IAM I-17 client always errors, the service falls back to the
+// Status field read from the DB settings row seeded as "suspended".
 func TestRouterService_TenantGate_SuspendedTenant(t *testing.T) {
 	t.Parallel()
 
 	appPool, rawPool, ctx := setupIntegrationDB(t)
-	tenantID := seedSuspendedTenant(t, rawPool, ctx)
+	tenantID := seedSuspendedTenant(t, ctx, rawPool)
 	svc := newRouterService(appPool)
 
 	consumer := "notification-router"
@@ -82,7 +109,7 @@ func TestRouterService_TenantGate_SuspendedTenant(t *testing.T) {
 	// auth.*), so TENANT-GATE-1 must block it for a suspended tenant.
 	env := newIntegrationEnvelope("WorkflowTaskCreated", tenantID, eventID)
 
-	// The gate blocks the event and returns nil (acked as no-op) — no error.
+	// The gate blocks the event and the service returns nil (acked as no-op).
 	err := svc.ProcessEvent(ctx, consumer, env)
 	require.NoError(t, err,
 		"suspended tenant gate must return nil (event is acked, not retried — TENANT-GATE-1)")
@@ -115,7 +142,8 @@ func TestRouterService_ProcessEvent_MissingTenantID(t *testing.T) {
 
 	// Envelope with no TenantID — resolveTenantID returns an error, the service
 	// logs a warning and returns nil without calling inbox.ProcessOnce.
-	env := newIntegrationEnvelopeNoTenant("PasswordReset", eventID)
+	env := newIntegrationEnvelope("PasswordReset", uuid.Nil, eventID)
+	env.TenantID = "" // explicitly unset
 
 	err := svc.ProcessEvent(ctx, consumer, env)
 	require.NoError(t, err,
@@ -134,12 +162,12 @@ func TestRouterService_ProcessEvent_MissingTenantID(t *testing.T) {
 // TestRouterService_AuthEvent_AlwaysAllowedForSuspendedTenant verifies the
 // positive case of TENANT-GATE-1: auth.* events bypass the gate even for
 // suspended tenants. The pipeline then reaches ErrNoRule (catalog not wired)
-// and acks as nil — no crash, no error.
+// and acks as nil — no crash, no error, inbox row written.
 func TestRouterService_AuthEvent_AlwaysAllowedForSuspendedTenant(t *testing.T) {
 	t.Parallel()
 
 	appPool, rawPool, ctx := setupIntegrationDB(t)
-	tenantID := seedSuspendedTenant(t, rawPool, ctx)
+	tenantID := seedSuspendedTenant(t, ctx, rawPool)
 	svc := newRouterService(appPool)
 
 	consumer := "notification-router"
@@ -158,13 +186,13 @@ func TestRouterService_AuthEvent_AlwaysAllowedForSuspendedTenant(t *testing.T) {
 		eventID, consumer,
 	).Scan(&rowCount))
 	assert.Equal(t, 1, rowCount,
-		"auth.* event must be claimed in processed_events even for suspended tenant")
+		"auth.* event must be claimed in processed_events even for suspended tenant (TENANT-GATE-1 bypass)")
 }
 
 // TestRouterService_SameEventTwoDifferentConsumers verifies that the same
-// event_id processed by two different consumer labels produces two independent
-// processed_events rows and both return nil (DEDUP-1 scope is per
-// (event_id, consumer)).
+// event_id processed under two different consumer labels produces two
+// independent processed_events rows — dedup scope is per (event_id, consumer),
+// not per event_id alone (DEDUP-1).
 func TestRouterService_SameEventTwoDifferentConsumers(t *testing.T) {
 	t.Parallel()
 
@@ -183,7 +211,6 @@ func TestRouterService_SameEventTwoDifferentConsumers(t *testing.T) {
 	require.NoError(t, svc.ProcessEvent(ctx, consumerB, env),
 		"second consumer ProcessEvent (different label, same event_id) must also succeed")
 
-	// Both consumers must have their own processed_events row.
 	var countA, countB int
 	require.NoError(t, rawPool.QueryRow(ctx,
 		`SELECT COUNT(*) FROM processed_events WHERE event_id = $1 AND consumer = $2`,
@@ -195,12 +222,14 @@ func TestRouterService_SameEventTwoDifferentConsumers(t *testing.T) {
 	).Scan(&countB))
 
 	assert.Equal(t, 1, countA, "consumerA must have 1 processed_events row")
-	assert.Equal(t, 1, countB, "consumerB must have 1 processed_events row (independent dedup scope)")
+	assert.Equal(t, 1, countB,
+		"consumerB must have its own independent processed_events row (DEDUP-1 scope is per consumer)")
 }
 
 // TestRouterService_ErrDedup_ReturnsCorrectSentinel verifies that the exact
-// sentinel domain.ErrDedup is returned (not a wrapped error) on the second
-// call, so errors.Is checks in consumer.processOnce and callers work correctly.
+// sentinel domain.ErrDedup is returned (not wrapped) on the second call, so
+// errors.Is checks in consumer.processOnce work correctly when deciding to
+// increment the dedup metric and ack the message.
 func TestRouterService_ErrDedup_ReturnsCorrectSentinel(t *testing.T) {
 	t.Parallel()
 
@@ -215,51 +244,19 @@ func TestRouterService_ErrDedup_ReturnsCorrectSentinel(t *testing.T) {
 	// First call succeeds.
 	require.NoError(t, svc.ProcessEvent(ctx, consumer, env))
 
-	// Second call must return exactly domain.ErrDedup so errors.Is works.
+	// Second call must return exactly domain.ErrDedup.
 	err := svc.ProcessEvent(ctx, consumer, env)
 	assert.ErrorIs(t, err, domain.ErrDedup,
-		"replay must return domain.ErrDedup so consumer.processOnce can increment the dedup metric")
-	// Must NOT be wrapped inside another error type.
+		"replay must satisfy errors.Is(err, domain.ErrDedup) so consumer.processOnce can increment metric")
 	assert.Equal(t, domain.ErrDedup, err,
-		"ErrDedup must be the top-level error, not wrapped, so the consumer acks without retry")
-}
+		"ErrDedup must be the top-level error, not wrapped — consumer acks without retry")
 
-// ── local helpers for router_service_test.go ─────────────────────────────────
-
-// seedSuspendedTenant inserts a tenant_notification_settings row with
-// status='suspended' via the superuser pool and returns the new tenant UUID.
-// The settings row's Status field is "suspended" so the service's
-// applyTenantGate reads it from the DB without calling IAM I-17.
-func seedSuspendedTenant(t *testing.T, rawPool *dbseed.Pool, ctx interface{ Done() <-chan struct{} }) uuid.UUID {
-	t.Helper()
-
-	// ctx here satisfies context.Context — accept it as interface to avoid
-	// importing "context" a second time in this file (it is already used
-	// implicitly through the rawPool helper). We use a concrete type below.
-	return seedSuspendedTenantCtx(t, rawPool, bgCtx())
-}
-
-// seedSuspendedTenantCtx inserts the suspended tenant row using a plain
-// context.Context. Split from seedSuspendedTenant so the ctx type is explicit.
-func seedSuspendedTenantCtx(t *testing.T, rawPool *dbseed.Pool, ctx interface {
-	Done() <-chan struct{}
-	Deadline() (interface{ Before(interface{}) bool }, bool)
-	Err() error
-	Value(key any) any
-}) uuid.UUID {
-	t.Helper()
-	tenantID := uuid.New()
-	_, err := rawPool.Exec(ctxBackground(), `
-		INSERT INTO tenant_notification_settings
-		  (tenant_id, enabled_channels, suppressed_types, min_urgency, status)
-		VALUES
-		  ($1,
-		   ARRAY['in_app','email','push','slack','teams']::notif_channel[],
-		   '{}',
-		   'normal',
-		   'suspended')`,
-		tenantID,
-	)
-	require.NoError(t, err, "seedSuspendedTenantCtx: INSERT tenant_notification_settings")
-	return tenantID
+	// processed_events still has only 1 row (the dedup was enforced).
+	var rowCount int
+	require.NoError(t, rawPool.QueryRow(ctx,
+		`SELECT COUNT(*) FROM processed_events WHERE event_id = $1 AND consumer = $2`,
+		eventID, consumer,
+	).Scan(&rowCount))
+	assert.Equal(t, 1, rowCount,
+		"exactly 1 processed_events row must exist after replay — unique index enforced dedup")
 }

@@ -24,19 +24,20 @@ const consumerName = "notification-router"
 // orchestrates: Dedup → Catalog → Recipients → TenantPolicy → (per-recipient)
 // UserGate → Prefs → Collapse → WriteTx → IncrUnread (ATOMIC-1).
 type RouterService struct {
-	inbox     port.Inbox
-	txRunner  port.TxRunner
-	notifRepo port.NotificationRepository
-	delivRepo port.DeliveryRepository
-	settings  port.SettingsRepository
-	suppr     port.SuppressionRepository
-	targets   port.TargetResolver
-	cache     port.Cache
-	iamClient port.IAMOrgMClient
-	upClient  port.UserProfileClient
-	billing   port.BillingClient
-	tender    port.TenderClient
-	log       port.Logger
+	inbox         port.Inbox
+	txRunner      port.TxRunner
+	notifRepo     port.NotificationRepository
+	delivRepo     port.DeliveryRepository
+	settings      port.SettingsRepository
+	suppr         port.SuppressionRepository
+	targets       port.TargetResolver
+	cache         port.Cache
+	iamClient     port.IAMOrgMClient
+	upClient      port.UserProfileClient
+	billing       port.BillingClient
+	tender        port.TenderClient
+	log           port.Logger
+	catalogRuleFn func(typeCode string) (*domain.CatalogRule, bool)
 }
 
 // Config groups the dependencies injected at the composition root.
@@ -54,24 +55,31 @@ type Config struct {
 	Billing   port.BillingClient
 	Tender    port.TenderClient
 	Log       port.Logger
+
+	// CatalogRuleFn, when non-nil, is called by resolveRecipients to look up
+	// the catalog rule for an event type code. When nil, all events return
+	// ErrNoRule (safe default for pre-production). The composition root wires
+	// notification-common's embedded catalog here once it is available.
+	CatalogRuleFn func(typeCode string) (*domain.CatalogRule, bool)
 }
 
 // New constructs a RouterService from the given Config.
 func New(cfg Config) *RouterService {
 	return &RouterService{
-		inbox:     cfg.Inbox,
-		txRunner:  cfg.TxRunner,
-		notifRepo: cfg.NotifRepo,
-		delivRepo: cfg.DelivRepo,
-		settings:  cfg.Settings,
-		suppr:     cfg.Suppr,
-		targets:   cfg.Targets,
-		cache:     cfg.Cache,
-		iamClient: cfg.IAM,
-		upClient:  cfg.UserProf,
-		billing:   cfg.Billing,
-		tender:    cfg.Tender,
-		log:       cfg.Log,
+		inbox:         cfg.Inbox,
+		txRunner:      cfg.TxRunner,
+		notifRepo:     cfg.NotifRepo,
+		delivRepo:     cfg.DelivRepo,
+		settings:      cfg.Settings,
+		suppr:         cfg.Suppr,
+		targets:       cfg.Targets,
+		cache:         cfg.Cache,
+		iamClient:     cfg.IAM,
+		upClient:      cfg.UserProf,
+		billing:       cfg.Billing,
+		tender:        cfg.Tender,
+		log:           cfg.Log,
+		catalogRuleFn: cfg.CatalogRuleFn,
 	}
 }
 
@@ -191,14 +199,32 @@ func isAlwaysAllowedType(typeCode string) bool {
 
 // resolveRecipients looks up the catalog rule for env.Type and resolves the
 // recipient list from IAM, User Profile, Billing, or Tender depending on the
-// rule's RecipientSelector.
+// rule's RecipientSelector. Returns ErrNoRule when no catalog rule exists for
+// the event type (safe default: event is acked without notification writes).
 func (s *RouterService) resolveRecipients(ctx context.Context, tenantID uuid.UUID, env events.Envelope[json.RawMessage]) ([]port.UserContact, *domain.CatalogRule, error) {
-	// Catalog lookup is performed externally; notify-common embeds it.
-	// For now, return ErrNoRule so callers ack unknown types gracefully.
-	// TODO: wire notification-common catalog.Load() here.
-	_ = tenantID
-	_ = env
-	return nil, nil, domain.ErrNoRule
+	if s.catalogRuleFn == nil {
+		return nil, nil, domain.ErrNoRule
+	}
+	rule, ok := s.catalogRuleFn(env.Type)
+	if !ok {
+		return nil, nil, domain.ErrNoRule
+	}
+	// Recipient resolution depends on the rule's selector. For now only
+	// payload_user_id (direct single recipient from the envelope subject) is
+	// implemented; other selectors fall through to ErrNoRule until wired.
+	switch rule.RecipientSelector {
+	case domain.SelectorPayloadUserID:
+		if env.Subject == "" {
+			return nil, nil, domain.ErrUserGate
+		}
+		userID, err := uuid.Parse(env.Subject)
+		if err != nil {
+			return nil, nil, domain.ErrUserGate
+		}
+		return []port.UserContact{{UserID: userID, Status: "active"}}, rule, nil
+	default:
+		return nil, nil, domain.ErrNoRule
+	}
 }
 
 // writeRecipient performs the per-recipient WriteTx: notification row +

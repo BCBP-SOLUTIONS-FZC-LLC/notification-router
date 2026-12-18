@@ -40,10 +40,15 @@ CREATE TABLE IF NOT EXISTS processed_events (
 );
 
 -- notification domain tables
-CREATE TYPE IF NOT EXISTS notif_urgency AS ENUM ('normal', 'high', 'critical');
-CREATE TYPE IF NOT EXISTS delivery_status AS ENUM ('pending', 'held', 'sent', 'delivered', 'failed', 'suppressed', 'cancelled');
-CREATE TYPE IF NOT EXISTS notif_channel AS ENUM ('in_app', 'email', 'push', 'slack', 'teams');
-CREATE TYPE IF NOT EXISTS recipient_kind AS ENUM ('user', 'address');
+-- PostgreSQL has no CREATE TYPE IF NOT EXISTS; use DO blocks instead.
+DO $$ BEGIN CREATE TYPE notif_urgency AS ENUM ('normal', 'high', 'critical');
+EXCEPTION WHEN duplicate_object THEN NULL; END $$;
+DO $$ BEGIN CREATE TYPE delivery_status AS ENUM ('pending', 'held', 'sent', 'delivered', 'failed', 'suppressed', 'cancelled');
+EXCEPTION WHEN duplicate_object THEN NULL; END $$;
+DO $$ BEGIN CREATE TYPE notif_channel AS ENUM ('in_app', 'email', 'push', 'slack', 'teams');
+EXCEPTION WHEN duplicate_object THEN NULL; END $$;
+DO $$ BEGIN CREATE TYPE recipient_kind AS ENUM ('user', 'address');
+EXCEPTION WHEN duplicate_object THEN NULL; END $$;
 
 CREATE TABLE IF NOT EXISTS notifications (
     id              uuid            NOT NULL,
@@ -172,13 +177,13 @@ GRANT SELECT ON email_suppressions TO notification_router_test;
 GRANT SELECT ON push_devices TO notification_router_test;
 GRANT SELECT ON chat_integrations TO notification_router_test;
 GRANT SELECT ON chat_user_links TO notification_router_test;
-GRANT INSERT ON notifications TO notification_router_test;
-GRANT UPDATE ON notifications TO notification_router_test;
-GRANT INSERT ON notification_deliveries TO notification_router_test;
-GRANT UPDATE ON notification_deliveries TO notification_router_test;
+GRANT SELECT, INSERT, UPDATE ON notifications TO notification_router_test;
+GRANT SELECT, INSERT, UPDATE ON notification_deliveries TO notification_router_test;
+-- partitioned table default partitions inherit from parent in PG 16, but be explicit
+GRANT SELECT, INSERT, UPDATE ON notifications_default TO notification_router_test;
+GRANT SELECT, INSERT, UPDATE ON notification_deliveries_default TO notification_router_test;
 GRANT INSERT ON outbox_events TO notification_router_test;
-GRANT INSERT ON processed_events TO notification_router_test;
-GRANT SELECT ON processed_events TO notification_router_test;
+GRANT SELECT, INSERT, DELETE ON processed_events TO notification_router_test;
 GRANT EXECUTE ON FUNCTION email_suppression_find TO notification_router_test;
 GRANT EXECUTE ON FUNCTION rls_check_tenant TO notification_router_test;
 SET app.tenant_id = '';

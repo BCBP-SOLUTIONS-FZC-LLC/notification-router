@@ -6,7 +6,7 @@
 //     identical semantics (message-consumption lifecycle, cross-service
 //     dependency calls). "domain", "service", "environment" are injected
 //     centrally as ConstLabels by gincommon, never at the call site.
-//   - Tier 3 — notification_router_* : behaviour unique to this service.
+//   - Tier 3 — notifications_notification_router_* : behaviour unique to this service.
 //
 // Tier-1 platform_* collectors come from the central Platform Observability
 // Registry via gincommon.NewSharedCounterVec / NewSharedHistogramVec, so
@@ -49,7 +49,7 @@ var (
 	// Shared with platform-events, which records its SNS/SQS/codec calls here.
 	DependencyRequestSeconds *prometheus.HistogramVec
 
-	// ── Tier 3 — notification_router_* ──────────────────────────────────────
+	// ── Tier 3 — notifications_notification_router_* ──────────────────────────────────────
 
 	// ProcessedEventsDuplicatesTotal counts redeliveries filtered by inbox
 	// (DEDUP-1) by consumer name. Authoritative Tier-3 source until
@@ -142,58 +142,58 @@ func mustShared[C prometheus.Collector](c C, err error) C {
 	panic("metrics: register shared collector: " + err.Error())
 }
 
-// registerServiceMetrics builds the Tier-3 notification_router_* collectors.
+// registerServiceMetrics builds the Tier-3 notifications_notification_router_* collectors.
 // gincommon.NewCounterVec signature: (Registerer, name, help, labels...)
 // gincommon.NewHistogramVec signature: (Registerer, name, help, buckets, labels...)
 func registerServiceMetrics() {
 	ProcessedEventsDuplicatesTotal = mustTier3(gincommon.NewCounterVec(nil,
-		"notification_router_processed_events_duplicates_total",
+		"notifications_notification_router_processed_events_duplicates_total",
 		"Total redelivered SQS messages skipped by the processed_events inbox (DEDUP-1).",
 		"consumer"))
 
 	DependencyCallDurationSeconds = mustTier3(gincommon.NewHistogramVec(nil,
-		"notification_router_dependency_call_duration_seconds",
+		"notifications_notification_router_dependency_call_duration_seconds",
 		"Client-observed wall time of one outbound peer call.",
 		prometheus.DefBuckets,
 		"target_service", "endpoint"))
 
 	ConsumedEventRejected = mustTier3(gincommon.NewCounterVec(nil,
-		"notification_router_consumed_event_rejected_total",
+		"notifications_notification_router_consumed_event_rejected_total",
 		"Total consumed events permanently rejected and forwarded to DLQ.",
 		"event_type", "reason"))
 
 	UnknownEventAcknowledged = mustTier3(gincommon.NewCounterVec(nil,
-		"notification_router_unknown_event_acknowledged_total",
+		"notifications_notification_router_unknown_event_acknowledged_total",
 		"Total events silently acked because no handler is registered for their type.",
 		"event_type"))
 
 	NotificationsWrittenTotal = mustTier3(gincommon.NewCounterVec(nil,
-		"notification_router_notifications_written_total",
+		"notifications_notification_router_notifications_written_total",
 		"Total notification rows inserted into the notifications table.",
 		"type_code", "urgency"))
 
 	DeliveriesWrittenTotal = mustTier3(gincommon.NewCounterVec(nil,
-		"notification_router_deliveries_written_total",
+		"notifications_notification_router_deliveries_written_total",
 		"Total delivery rows inserted into the notification_deliveries table.",
 		"channel", "status"))
 
 	CollapseTotal = mustTier3(gincommon.NewCounterVec(nil,
-		"notification_router_collapse_total",
+		"notifications_notification_router_collapse_total",
 		"Total events collapsed into an existing unread notification (COLLAPSE-1).",
 		"type_code"))
 
 	TenantGateTotal = mustTier3(gincommon.NewCounterVec(nil,
-		"notification_router_tenant_gate_total",
+		"notifications_notification_router_tenant_gate_total",
 		"Total events blocked by TENANT-GATE-1 (suspended/trial_expired tenant).",
 		"type_code"))
 
 	UserGateTotal = mustTier3(gincommon.NewCounterVec(nil,
-		"notification_router_user_gate_total",
+		"notifications_notification_router_user_gate_total",
 		"Total events blocked by USER-GATE-1 (no active recipients after filtering).",
 		"type_code"))
 
 	CacheErrors = mustTier3(gincommon.NewCounterVec(nil,
-		"notification_router_cache_errors_total",
+		"notifications_notification_router_cache_errors_total",
 		"Total failed Valkey cache operations (excludes cache misses).",
 		"operation"))
 }

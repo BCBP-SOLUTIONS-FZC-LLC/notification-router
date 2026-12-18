@@ -32,6 +32,7 @@ import (
 	"time"
 
 	awsconfig "github.com/aws/aws-sdk-go-v2/config"
+	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/service/sqs"
 	sqstypes "github.com/aws/aws-sdk-go-v2/service/sqs/types"
 	"github.com/google/uuid"
@@ -279,7 +280,7 @@ func newIntEnv(t *testing.T) *intEnv {
 	awsCfg, err := awsconfig.LoadDefaultConfig(ctx,
 		awsconfig.WithRegion("us-east-1"),
 		awsconfig.WithCredentialsProvider(
-			awsconfig.NewStaticCredentialsProvider("test", "test", ""),
+			credentials.NewStaticCredentialsProvider("test", "test", ""),
 		),
 	)
 	require.NoError(t, err, "awsconfig.LoadDefaultConfig")

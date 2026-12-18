@@ -1,0 +1,561 @@
+warning: no packages being tested depend on matches for pattern github.com/BCBP-SOLUTIONS-FZC-LLC/notification-router/internal/adapter/inbound/consumer
+warning: no packages being tested depend on matches for pattern github.com/BCBP-SOLUTIONS-FZC-LLC/notification-router/internal/adapter/inbound/sqspipeline
+warning: no packages being tested depend on matches for pattern github.com/BCBP-SOLUTIONS-FZC-LLC/notification-router/internal/adapter/outbound/eventbus
+warning: no packages being tested depend on matches for pattern github.com/BCBP-SOLUTIONS-FZC-LLC/notification-router/internal/adapter/outbound/httpx
+warning: no packages being tested depend on matches for pattern github.com/BCBP-SOLUTIONS-FZC-LLC/notification-router/internal/adapter/outbound/metrics
+warning: no packages being tested depend on matches for pattern github.com/BCBP-SOLUTIONS-FZC-LLC/notification-router/internal/adapter/outbound/valkey
+warning: no packages being tested depend on matches for pattern github.com/BCBP-SOLUTIONS-FZC-LLC/notification-router/internal/adapter/outbound/valkey/valkeytest
+warning: no packages being tested depend on matches for pattern github.com/BCBP-SOLUTIONS-FZC-LLC/notification-router/internal/core/service
+warning: no packages being tested depend on matches for pattern github.com/BCBP-SOLUTIONS-FZC-LLC/notification-router/pkg/requestctx
+2026/12/18 13:56:39 github.com/testcontainers/testcontainers-go - Connected to docker: 
+  Server Version: 29.10.1
+  API Version: 1.56
+  Operating System: Docker Desktop
+  Total Memory: 7934 MB
+  Testcontainers for Go Version: v0.45.0
+  Resolved Docker Host: unix:///Users/sharmila/Library/Containers/com.docker.docker/Data/docker.raw.sock
+  Resolved Docker Socket Path: /var/run/docker.sock
+  Test SessionID: 89061c2bf993fc511eecf9216cea37bb1e9346dfe027edffbeb2bb67cb5869c7
+  Test ProcessID: c796f074-756a-4dc1-9ac0-1af22b7130e5
+2026/12/18 13:56:40 🐳 Creating container for image postgres:16-alpine
+2026/12/18 13:56:40 🐳 Creating container for image postgres:16-alpine
+2026/12/18 13:56:40 🐳 Creating container for image postgres:16-alpine
+2026/12/18 13:56:40 🐳 Creating container for image postgres:16-alpine
+2026/12/18 13:56:41 🐳 Creating container for image testcontainers/ryuk:0.14.0
+2026/12/18 13:56:42 ✅ Container created: 02d4a978cd6c
+2026/12/18 13:56:42 🐳 Starting container: 02d4a978cd6c
+2026/12/18 13:56:43 ✅ Container started: 02d4a978cd6c
+2026/12/18 13:56:43 ⏳ Waiting for container id 02d4a978cd6c image: testcontainers/ryuk:0.14.0. Waiting for: all of: [log message "Started", port 8080/tcp to be listening]
+2026/12/18 13:56:43 Shell not found in container
+2026/12/18 13:56:43 🔔 Container is ready: 02d4a978cd6c
+2026/12/18 13:56:43 ✅ Container created: 82f0f32b8e3b
+2026/12/18 13:56:43 🐳 Starting container: 82f0f32b8e3b
+2026/12/18 13:56:43 ✅ Container created: 21033be7c524
+2026/12/18 13:56:43 🐳 Starting container: 21033be7c524
+2026/12/18 13:56:43 ✅ Container created: 89ac2cc22457
+2026/12/18 13:56:43 🐳 Starting container: 89ac2cc22457
+2026/12/18 13:56:43 ✅ Container created: 1ca7a88f387f
+2026/12/18 13:56:43 🐳 Starting container: 1ca7a88f387f
+2026/12/18 13:56:45 ✅ Container started: 82f0f32b8e3b
+2026/12/18 13:56:45 ⏳ Waiting for container id 82f0f32b8e3b image: postgres:16-alpine. Waiting for: all of: [all of: [log message "database system is ready to accept connections" (occurrence: 2), port 5432/tcp to be listening]]
+2026/12/18 13:56:46 ✅ Container started: 21033be7c524
+2026/12/18 13:56:46 ⏳ Waiting for container id 21033be7c524 image: postgres:16-alpine. Waiting for: all of: [all of: [log message "database system is ready to accept connections" (occurrence: 2), port 5432/tcp to be listening]]
+2026/12/18 13:56:46 ✅ Container started: 89ac2cc22457
+2026/12/18 13:56:46 ⏳ Waiting for container id 89ac2cc22457 image: postgres:16-alpine. Waiting for: all of: [all of: [log message "database system is ready to accept connections" (occurrence: 2), port 5432/tcp to be listening]]
+2026/12/18 13:56:46 ✅ Container started: 1ca7a88f387f
+2026/12/18 13:56:46 ⏳ Waiting for container id 1ca7a88f387f image: postgres:16-alpine. Waiting for: all of: [all of: [log message "database system is ready to accept connections" (occurrence: 2), port 5432/tcp to be listening]]
+2026/12/18 13:56:50 🔔 Container is ready: 82f0f32b8e3b
+2026/12/18 13:56:50 🐳 Stopping container: 82f0f32b8e3b
+2026/12/18 13:56:51 ✅ Container stopped: 82f0f32b8e3b
+2026/12/18 13:56:51 🐳 Terminating container: 82f0f32b8e3b
+2026/12/18 13:56:51 🔔 Container is ready: 1ca7a88f387f
+2026/12/18 13:56:51 🚫 Container terminated: 82f0f32b8e3b
+2026/12/18 13:56:51 🔔 Container is ready: 21033be7c524
+2026/12/18 13:56:51 🔔 Container is ready: 89ac2cc22457
+2026/12/18 13:56:51 🐳 Stopping container: 1ca7a88f387f
+2026/12/18 13:56:51 🐳 Stopping container: 21033be7c524
+2026/12/18 13:56:51 🐳 Creating container for image postgres:16-alpine
+2026/12/18 13:56:52 🐳 Stopping container: 89ac2cc22457
+2026/12/18 13:56:52 ✅ Container stopped: 1ca7a88f387f
+2026/12/18 13:56:52 🐳 Terminating container: 1ca7a88f387f
+2026/12/18 13:56:52 🚫 Container terminated: 1ca7a88f387f
+2026/12/18 13:56:52 ✅ Container created: 3adfa8d0a9dd
+2026/12/18 13:56:52 🐳 Starting container: 3adfa8d0a9dd
+2026/12/18 13:56:52 ✅ Container stopped: 21033be7c524
+2026/12/18 13:56:52 🐳 Terminating container: 21033be7c524
+2026/12/18 13:56:52 🐳 Creating container for image postgres:16-alpine
+2026/12/18 13:56:52 🚫 Container terminated: 21033be7c524
+2026/12/18 13:56:52 ✅ Container stopped: 89ac2cc22457
+2026/12/18 13:56:52 🐳 Terminating container: 89ac2cc22457
+2026/12/18 13:56:53 🐳 Creating container for image postgres:16-alpine
+2026/12/18 13:56:53 🚫 Container terminated: 89ac2cc22457
+2026/12/18 13:56:53 ✅ Container started: 3adfa8d0a9dd
+2026/12/18 13:56:53 ⏳ Waiting for container id 3adfa8d0a9dd image: postgres:16-alpine. Waiting for: all of: [all of: [log message "database system is ready to accept connections" (occurrence: 2), port 5432/tcp to be listening]]
+2026/12/18 13:56:53 ✅ Container created: 92fd20d75240
+2026/12/18 13:56:53 🐳 Starting container: 92fd20d75240
+2026/12/18 13:56:53 🐳 Creating container for image postgres:16-alpine
+2026/12/18 13:56:53 ✅ Container created: c8cf1a861a81
+2026/12/18 13:56:53 🐳 Starting container: c8cf1a861a81
+2026/12/18 13:56:54 ✅ Container started: 92fd20d75240
+2026/12/18 13:56:54 ⏳ Waiting for container id 92fd20d75240 image: postgres:16-alpine. Waiting for: all of: [all of: [log message "database system is ready to accept connections" (occurrence: 2), port 5432/tcp to be listening]]
+2026/12/18 13:56:54 ✅ Container created: 3918cc7a4f63
+2026/12/18 13:56:54 🐳 Starting container: 3918cc7a4f63
+2026/12/18 13:56:54 ✅ Container started: c8cf1a861a81
+2026/12/18 13:56:54 ⏳ Waiting for container id c8cf1a861a81 image: postgres:16-alpine. Waiting for: all of: [all of: [log message "database system is ready to accept connections" (occurrence: 2), port 5432/tcp to be listening]]
+2026/12/18 13:56:55 ✅ Container started: 3918cc7a4f63
+2026/12/18 13:56:55 ⏳ Waiting for container id 3918cc7a4f63 image: postgres:16-alpine. Waiting for: all of: [all of: [log message "database system is ready to accept connections" (occurrence: 2), port 5432/tcp to be listening]]
+2026/12/18 13:56:56 🔔 Container is ready: 3adfa8d0a9dd
+2026/12/18 13:56:56 🐳 Stopping container: 3adfa8d0a9dd
+2026/12/18 13:56:56 🔔 Container is ready: 92fd20d75240
+2026/12/18 13:56:56 ✅ Container stopped: 3adfa8d0a9dd
+2026/12/18 13:56:56 🐳 Terminating container: 3adfa8d0a9dd
+2026/12/18 13:56:57 🚫 Container terminated: 3adfa8d0a9dd
+2026/12/18 13:56:57 🐳 Stopping container: 92fd20d75240
+2026/12/18 13:56:57 🐳 Creating container for image postgres:16-alpine
+2026/12/18 13:56:57 ✅ Container stopped: 92fd20d75240
+2026/12/18 13:56:57 🐳 Terminating container: 92fd20d75240
+2026/12/18 13:56:57 🚫 Container terminated: 92fd20d75240
+2026/12/18 13:56:57 ✅ Container created: 028414ef3d33
+2026/12/18 13:56:57 🐳 Starting container: 028414ef3d33
+2026/12/18 13:56:57 🔔 Container is ready: 3918cc7a4f63
+2026/12/18 13:56:57 🔔 Container is ready: c8cf1a861a81
+2026/12/18 13:56:57 🐳 Stopping container: c8cf1a861a81
+2026/12/18 13:56:57 🐳 Stopping container: 3918cc7a4f63
+2026/12/18 13:56:57 ✅ Container started: 028414ef3d33
+2026/12/18 13:56:57 ⏳ Waiting for container id 028414ef3d33 image: postgres:16-alpine. Waiting for: all of: [all of: [log message "database system is ready to accept connections" (occurrence: 2), port 5432/tcp to be listening]]
+2026/12/18 13:56:57 🐳 Creating container for image postgres:16-alpine
+2026/12/18 13:56:57 ✅ Container stopped: c8cf1a861a81
+2026/12/18 13:56:57 🐳 Terminating container: c8cf1a861a81
+2026/12/18 13:56:58 🚫 Container terminated: c8cf1a861a81
+2026/12/18 13:56:58 ✅ Container stopped: 3918cc7a4f63
+2026/12/18 13:56:58 🐳 Terminating container: 3918cc7a4f63
+2026/12/18 13:56:58 ✅ Container created: 75ebda313167
+2026/12/18 13:56:58 🐳 Starting container: 75ebda313167
+2026/12/18 13:56:58 🚫 Container terminated: 3918cc7a4f63
+2026/12/18 13:56:58 🐳 Creating container for image postgres:16-alpine
+2026/12/18 13:56:58 ✅ Container started: 75ebda313167
+2026/12/18 13:56:58 ⏳ Waiting for container id 75ebda313167 image: postgres:16-alpine. Waiting for: all of: [all of: [log message "database system is ready to accept connections" (occurrence: 2), port 5432/tcp to be listening]]
+2026/12/18 13:56:58 🐳 Creating container for image postgres:16-alpine
+2026/12/18 13:56:58 ✅ Container created: 9a13c3d76c05
+2026/12/18 13:56:58 🐳 Starting container: 9a13c3d76c05
+2026/12/18 13:56:59 ✅ Container created: 0ee0808c2cd2
+2026/12/18 13:56:59 🐳 Starting container: 0ee0808c2cd2
+2026/12/18 13:56:59 ✅ Container started: 9a13c3d76c05
+2026/12/18 13:56:59 ⏳ Waiting for container id 9a13c3d76c05 image: postgres:16-alpine. Waiting for: all of: [all of: [log message "database system is ready to accept connections" (occurrence: 2), port 5432/tcp to be listening]]
+2026/12/18 13:56:59 ✅ Container started: 0ee0808c2cd2
+2026/12/18 13:56:59 ⏳ Waiting for container id 0ee0808c2cd2 image: postgres:16-alpine. Waiting for: all of: [all of: [log message "database system is ready to accept connections" (occurrence: 2), port 5432/tcp to be listening]]
+2026/12/18 13:57:00 🔔 Container is ready: 028414ef3d33
+2026/12/18 13:57:00 🔔 Container is ready: 75ebda313167
+2026/12/18 13:57:00 🐳 Stopping container: 028414ef3d33
+2026/12/18 13:57:01 🐳 Stopping container: 75ebda313167
+2026/12/18 13:57:01 ✅ Container stopped: 028414ef3d33
+2026/12/18 13:57:01 🐳 Terminating container: 028414ef3d33
+2026/12/18 13:57:01 ✅ Container stopped: 75ebda313167
+2026/12/18 13:57:01 🐳 Terminating container: 75ebda313167
+2026/12/18 13:57:01 🚫 Container terminated: 028414ef3d33
+--- FAIL: TestInboxRepository_Prune (4.13s)
+    inbox_repository_test.go:239: 
+        	Error Trace:	/Users/sharmila/bcbp-solutions/XpertPMS_Repo/Notification/Notification-router/notification-router/test/postgres/inbox_repository_test.go:239
+        	Error:      	Received unexpected error:
+        	            	inbox: prune: ERROR: permission denied for table processed_events (SQLSTATE 42501)
+        	Test:       	TestInboxRepository_Prune
+        	Messages:   	Prune must not error
+2026/12/18 13:57:01 🚫 Container terminated: 75ebda313167
+--- FAIL: TestRLS_SameTransactionIsolation (3.82s)
+    rls_test.go:288: 
+        	Error Trace:	/Users/sharmila/bcbp-solutions/XpertPMS_Repo/Notification/Notification-router/notification-router/test/postgres/rls_test.go:288
+        	Error:      	Received unexpected error:
+        	            	ERROR: permission denied for table notifications (SQLSTATE 42501)
+        	Test:       	TestRLS_SameTransactionIsolation
+2026/12/18 13:57:01 🔔 Container is ready: 9a13c3d76c05
+2026/12/18 13:57:01 🐳 Creating container for image postgres:16-alpine
+2026/12/18 13:57:01 🐳 Creating container for image postgres:16-alpine
+2026/12/18 13:57:01 🐳 Stopping container: 9a13c3d76c05
+2026/12/18 13:57:01 ✅ Container created: c96d308c02c9
+2026/12/18 13:57:01 🐳 Starting container: c96d308c02c9
+2026/12/18 13:57:01 ✅ Container created: 2aa5c6dbc21b
+2026/12/18 13:57:01 🐳 Starting container: 2aa5c6dbc21b
+2026/12/18 13:57:01 ✅ Container stopped: 9a13c3d76c05
+2026/12/18 13:57:01 🐳 Terminating container: 9a13c3d76c05
+2026/12/18 13:57:01 🔔 Container is ready: 0ee0808c2cd2
+2026/12/18 13:57:01 🚫 Container terminated: 9a13c3d76c05
+2026/12/18 13:57:01 ✅ Container started: c96d308c02c9
+2026/12/18 13:57:01 ⏳ Waiting for container id c96d308c02c9 image: postgres:16-alpine. Waiting for: all of: [all of: [log message "database system is ready to accept connections" (occurrence: 2), port 5432/tcp to be listening]]
+2026/12/18 13:57:01 ✅ Container started: 2aa5c6dbc21b
+2026/12/18 13:57:01 ⏳ Waiting for container id 2aa5c6dbc21b image: postgres:16-alpine. Waiting for: all of: [all of: [log message "database system is ready to accept connections" (occurrence: 2), port 5432/tcp to be listening]]
+2026/12/18 13:57:01 🐳 Stopping container: 0ee0808c2cd2
+2026/12/18 13:57:02 🐳 Creating container for image postgres:16-alpine
+2026/12/18 13:57:02 ✅ Container created: b409f68b4ff2
+2026/12/18 13:57:02 🐳 Starting container: b409f68b4ff2
+2026/12/18 13:57:02 ✅ Container stopped: 0ee0808c2cd2
+2026/12/18 13:57:02 🐳 Terminating container: 0ee0808c2cd2
+2026/12/18 13:57:02 🚫 Container terminated: 0ee0808c2cd2
+2026/12/18 13:57:02 ✅ Container started: b409f68b4ff2
+2026/12/18 13:57:02 ⏳ Waiting for container id b409f68b4ff2 image: postgres:16-alpine. Waiting for: all of: [all of: [log message "database system is ready to accept connections" (occurrence: 2), port 5432/tcp to be listening]]
+2026/12/18 13:57:02 🐳 Creating container for image postgres:16-alpine
+2026/12/18 13:57:02 ✅ Container created: acae4653ecde
+2026/12/18 13:57:02 🐳 Starting container: acae4653ecde
+2026/12/18 13:57:03 ✅ Container started: acae4653ecde
+2026/12/18 13:57:03 ⏳ Waiting for container id acae4653ecde image: postgres:16-alpine. Waiting for: all of: [all of: [log message "database system is ready to accept connections" (occurrence: 2), port 5432/tcp to be listening]]
+2026/12/18 13:57:03 🔔 Container is ready: c96d308c02c9
+2026/12/18 13:57:03 🔔 Container is ready: 2aa5c6dbc21b
+2026/12/18 13:57:03 🐳 Stopping container: 2aa5c6dbc21b
+2026/12/18 13:57:03 🐳 Stopping container: c96d308c02c9
+2026/12/18 13:57:04 🔔 Container is ready: b409f68b4ff2
+2026/12/18 13:57:04 ✅ Container stopped: 2aa5c6dbc21b
+2026/12/18 13:57:04 🐳 Terminating container: 2aa5c6dbc21b
+2026/12/18 13:57:04 🐳 Stopping container: b409f68b4ff2
+2026/12/18 13:57:04 🚫 Container terminated: 2aa5c6dbc21b
+2026/12/18 13:57:04 ✅ Container stopped: c96d308c02c9
+2026/12/18 13:57:04 🐳 Terminating container: c96d308c02c9
+2026/12/18 13:57:05 🚫 Container terminated: c96d308c02c9
+--- FAIL: TestRLS_RouterService_NoCrossTenantLeak (3.82s)
+    rls_test.go:104: 
+        	Error Trace:	/Users/sharmila/bcbp-solutions/XpertPMS_Repo/Notification/Notification-router/notification-router/test/postgres/rls_test.go:104
+        	Error:      	Received unexpected error:
+        	            	ERROR: permission denied for table notifications (SQLSTATE 42501)
+        	Test:       	TestRLS_RouterService_NoCrossTenantLeak
+        	Messages:   	SELECT as tenantB must not error — RLS silently returns 0 rows, not an error
+2026/12/18 13:57:05 ✅ Container stopped: b409f68b4ff2
+2026/12/18 13:57:05 🐳 Terminating container: b409f68b4ff2
+2026/12/18 13:57:05 🐳 Creating container for image postgres:16-alpine
+2026/12/18 13:57:05 🚫 Container terminated: b409f68b4ff2
+--- FAIL: TestNotifRepo_FindForCollapse_ReturnsNilWhenNoCandidateExists (3.49s)
+    notification_repository_test.go:251: 
+        	Error Trace:	/Users/sharmila/bcbp-solutions/XpertPMS_Repo/Notification/Notification-router/notification-router/test/postgres/notification_repository_test.go:251
+        	Error:      	Received unexpected error:
+        	            	ERROR: permission denied for table notifications (SQLSTATE 42501)
+        	Test:       	TestNotifRepo_FindForCollapse_ReturnsNilWhenNoCandidateExists
+        	Messages:   	FindForCollapse must not error when no candidate exists
+2026/12/18 13:57:05 🐳 Creating container for image postgres:16-alpine
+2026/12/18 13:57:05 ✅ Container created: 3e7c2d55b599
+2026/12/18 13:57:05 🐳 Starting container: 3e7c2d55b599
+2026/12/18 13:57:05 🐳 Creating container for image postgres:16-alpine
+2026/12/18 13:57:05 ✅ Container created: 3149fe272729
+2026/12/18 13:57:05 🐳 Starting container: 3149fe272729
+2026/12/18 13:57:05 ✅ Container started: 3e7c2d55b599
+2026/12/18 13:57:05 ⏳ Waiting for container id 3e7c2d55b599 image: postgres:16-alpine. Waiting for: all of: [all of: [log message "database system is ready to accept connections" (occurrence: 2), port 5432/tcp to be listening]]
+2026/12/18 13:57:05 ✅ Container created: fec356f384b0
+2026/12/18 13:57:05 🐳 Starting container: fec356f384b0
+2026/12/18 13:57:05 ✅ Container started: 3149fe272729
+2026/12/18 13:57:05 ⏳ Waiting for container id 3149fe272729 image: postgres:16-alpine. Waiting for: all of: [all of: [log message "database system is ready to accept connections" (occurrence: 2), port 5432/tcp to be listening]]
+2026/12/18 13:57:05 🔔 Container is ready: acae4653ecde
+2026/12/18 13:57:05 ✅ Container started: fec356f384b0
+2026/12/18 13:57:05 ⏳ Waiting for container id fec356f384b0 image: postgres:16-alpine. Waiting for: all of: [all of: [log message "database system is ready to accept connections" (occurrence: 2), port 5432/tcp to be listening]]
+2026/12/18 13:57:06 🐳 Stopping container: acae4653ecde
+2026/12/18 13:57:06 ✅ Container stopped: acae4653ecde
+2026/12/18 13:57:06 🐳 Terminating container: acae4653ecde
+2026/12/18 13:57:06 🚫 Container terminated: acae4653ecde
+--- FAIL: TestNotifRepo_InsertOrCollapse_NoCollapseWhenRead (4.30s)
+    notification_repository_test.go:215: 
+        	Error Trace:	/Users/sharmila/bcbp-solutions/XpertPMS_Repo/Notification/Notification-router/notification-router/test/postgres/notification_repository_test.go:215
+        	Error:      	Received unexpected error:
+        	            	ERROR: permission denied for table notifications (SQLSTATE 42501)
+        	Test:       	TestNotifRepo_InsertOrCollapse_NoCollapseWhenRead
+2026/12/18 13:57:06 🐳 Creating container for image postgres:16-alpine
+2026/12/18 13:57:06 ✅ Container created: c3f0dfd2f59f
+2026/12/18 13:57:06 🐳 Starting container: c3f0dfd2f59f
+2026/12/18 13:57:07 ✅ Container started: c3f0dfd2f59f
+2026/12/18 13:57:07 ⏳ Waiting for container id c3f0dfd2f59f image: postgres:16-alpine. Waiting for: all of: [all of: [log message "database system is ready to accept connections" (occurrence: 2), port 5432/tcp to be listening]]
+2026/12/18 13:57:07 🔔 Container is ready: 3149fe272729
+2026/12/18 13:57:07 🔔 Container is ready: 3e7c2d55b599
+2026/12/18 13:57:07 🔔 Container is ready: fec356f384b0
+2026/12/18 13:57:07 🐳 Stopping container: 3e7c2d55b599
+2026/12/18 13:57:07 🐳 Stopping container: 3149fe272729
+2026/12/18 13:57:07 🐳 Stopping container: fec356f384b0
+2026/12/18 13:57:07 ✅ Container stopped: 3149fe272729
+2026/12/18 13:57:07 🐳 Terminating container: 3149fe272729
+2026/12/18 13:57:07 ✅ Container stopped: fec356f384b0
+2026/12/18 13:57:07 🐳 Terminating container: fec356f384b0
+2026/12/18 13:57:07 🚫 Container terminated: 3149fe272729
+--- FAIL: TestNotifRepo_InsertOrCollapse_IdempotentReplay (2.87s)
+    notification_repository_test.go:102: 
+        	Error Trace:	/Users/sharmila/bcbp-solutions/XpertPMS_Repo/Notification/Notification-router/notification-router/test/postgres/notification_repository_test.go:102
+        	Error:      	Received unexpected error:
+        	            	ERROR: permission denied for table notifications (SQLSTATE 42501)
+        	Test:       	TestNotifRepo_InsertOrCollapse_IdempotentReplay
+2026/12/18 13:57:07 ✅ Container stopped: 3e7c2d55b599
+2026/12/18 13:57:07 🐳 Terminating container: 3e7c2d55b599
+2026/12/18 13:57:07 🚫 Container terminated: fec356f384b0
+--- FAIL: TestNotifRepo_InsertOrCollapse_CollapseExisting (2.66s)
+    notification_repository_test.go:154: 
+        	Error Trace:	/Users/sharmila/bcbp-solutions/XpertPMS_Repo/Notification/Notification-router/notification-router/test/postgres/notification_repository_test.go:154
+        	Error:      	Received unexpected error:
+        	            	ERROR: permission denied for table notifications (SQLSTATE 42501)
+        	Test:       	TestNotifRepo_InsertOrCollapse_CollapseExisting
+2026/12/18 13:57:07 🚫 Container terminated: 3e7c2d55b599
+--- FAIL: TestNotifRepo_FindForCollapse_ReturnsNilAfterWindow (3.14s)
+    notification_repository_test.go:286: 
+        	Error Trace:	/Users/sharmila/bcbp-solutions/XpertPMS_Repo/Notification/Notification-router/notification-router/test/postgres/notification_repository_test.go:286
+        	Error:      	Received unexpected error:
+        	            	ERROR: permission denied for table notifications (SQLSTATE 42501)
+        	Test:       	TestNotifRepo_FindForCollapse_ReturnsNilAfterWindow
+        	Messages:   	FindForCollapse must not error
+2026/12/18 13:57:08 🐳 Creating container for image postgres:16-alpine
+2026/12/18 13:57:08 🐳 Creating container for image postgres:16-alpine
+2026/12/18 13:57:08 🐳 Creating container for image postgres:16-alpine
+2026/12/18 13:57:08 ✅ Container created: d742a4306427
+2026/12/18 13:57:08 🐳 Starting container: d742a4306427
+2026/12/18 13:57:08 ✅ Container created: e052b51a7383
+2026/12/18 13:57:08 🐳 Starting container: e052b51a7383
+2026/12/18 13:57:08 ✅ Container created: c23ad72d6a25
+2026/12/18 13:57:08 🐳 Starting container: c23ad72d6a25
+2026/12/18 13:57:08 🔔 Container is ready: c3f0dfd2f59f
+2026/12/18 13:57:08 ✅ Container started: d742a4306427
+2026/12/18 13:57:08 ⏳ Waiting for container id d742a4306427 image: postgres:16-alpine. Waiting for: all of: [all of: [log message "database system is ready to accept connections" (occurrence: 2), port 5432/tcp to be listening]]
+2026/12/18 13:57:08 ✅ Container started: e052b51a7383
+2026/12/18 13:57:08 ⏳ Waiting for container id e052b51a7383 image: postgres:16-alpine. Waiting for: all of: [all of: [log message "database system is ready to accept connections" (occurrence: 2), port 5432/tcp to be listening]]
+2026/12/18 13:57:08 🐳 Stopping container: c3f0dfd2f59f
+2026/12/18 13:57:08 ✅ Container started: c23ad72d6a25
+2026/12/18 13:57:08 ⏳ Waiting for container id c23ad72d6a25 image: postgres:16-alpine. Waiting for: all of: [all of: [log message "database system is ready to accept connections" (occurrence: 2), port 5432/tcp to be listening]]
+2026/12/18 13:57:08 ✅ Container stopped: c3f0dfd2f59f
+2026/12/18 13:57:08 🐳 Terminating container: c3f0dfd2f59f
+2026/12/18 13:57:08 🚫 Container terminated: c3f0dfd2f59f
+2026/12/18 13:57:08 🐳 Creating container for image postgres:16-alpine
+2026/12/18 13:57:08 ✅ Container created: 7fd8da07eda6
+2026/12/18 13:57:08 🐳 Starting container: 7fd8da07eda6
+2026/12/18 13:57:09 ✅ Container started: 7fd8da07eda6
+2026/12/18 13:57:09 ⏳ Waiting for container id 7fd8da07eda6 image: postgres:16-alpine. Waiting for: all of: [all of: [log message "database system is ready to accept connections" (occurrence: 2), port 5432/tcp to be listening]]
+2026/12/18 13:57:09 🔔 Container is ready: d742a4306427
+2026/12/18 13:57:09 🐳 Stopping container: d742a4306427
+2026/12/18 13:57:09 🔔 Container is ready: e052b51a7383
+2026/12/18 13:57:09 🔔 Container is ready: c23ad72d6a25
+2026/12/18 13:57:09 ✅ Container stopped: d742a4306427
+2026/12/18 13:57:09 🐳 Terminating container: d742a4306427
+2026/12/18 13:57:09 🐳 Stopping container: e052b51a7383
+2026/12/18 13:57:09 🐳 Stopping container: c23ad72d6a25
+2026/12/18 13:57:09 🚫 Container terminated: d742a4306427
+2026/12/18 13:57:09 🐳 Creating container for image postgres:16-alpine
+2026/12/18 13:57:09 ✅ Container stopped: e052b51a7383
+2026/12/18 13:57:09 🐳 Terminating container: e052b51a7383
+2026/12/18 13:57:09 ✅ Container stopped: c23ad72d6a25
+2026/12/18 13:57:09 🐳 Terminating container: c23ad72d6a25
+2026/12/18 13:57:09 🚫 Container terminated: e052b51a7383
+2026/12/18 13:57:09 ✅ Container created: 598ffdc43397
+2026/12/18 13:57:09 🐳 Starting container: 598ffdc43397
+2026/12/18 13:57:09 🚫 Container terminated: c23ad72d6a25
+2026/12/18 13:57:10 🐳 Creating container for image postgres:16-alpine
+2026/12/18 13:57:10 ✅ Container started: 598ffdc43397
+2026/12/18 13:57:10 ⏳ Waiting for container id 598ffdc43397 image: postgres:16-alpine. Waiting for: all of: [all of: [log message "database system is ready to accept connections" (occurrence: 2), port 5432/tcp to be listening]]
+2026/12/18 13:57:10 🔔 Container is ready: 7fd8da07eda6
+2026/12/18 13:57:10 🐳 Creating container for image postgres:16-alpine
+2026/12/18 13:57:10 🐳 Stopping container: 7fd8da07eda6
+2026/12/18 13:57:10 ✅ Container created: 45af413634d6
+2026/12/18 13:57:10 🐳 Starting container: 45af413634d6
+2026/12/18 13:57:10 ✅ Container created: b22c0d46ebae
+2026/12/18 13:57:10 🐳 Starting container: b22c0d46ebae
+2026/12/18 13:57:10 ✅ Container stopped: 7fd8da07eda6
+2026/12/18 13:57:10 🐳 Terminating container: 7fd8da07eda6
+2026/12/18 13:57:10 🚫 Container terminated: 7fd8da07eda6
+--- FAIL: TestDeliveryRepo_CancelHeldForUser_IgnoresDifferentCollapseKey (1.70s)
+    delivery_repository_test.go:317: 
+        	Error Trace:	/Users/sharmila/bcbp-solutions/XpertPMS_Repo/Notification/Notification-router/notification-router/test/postgres/delivery_repository_test.go:317
+        	Error:      	Received unexpected error:
+        	            	ERROR: permission denied for table notification_deliveries (SQLSTATE 42501)
+        	Test:       	TestDeliveryRepo_CancelHeldForUser_IgnoresDifferentCollapseKey
+        	Messages:   	CancelHeldForUser must not error
+2026/12/18 13:57:10 ✅ Container started: b22c0d46ebae
+2026/12/18 13:57:10 ⏳ Waiting for container id b22c0d46ebae image: postgres:16-alpine. Waiting for: all of: [all of: [log message "database system is ready to accept connections" (occurrence: 2), port 5432/tcp to be listening]]
+2026/12/18 13:57:10 ✅ Container started: 45af413634d6
+2026/12/18 13:57:10 ⏳ Waiting for container id 45af413634d6 image: postgres:16-alpine. Waiting for: all of: [all of: [log message "database system is ready to accept connections" (occurrence: 2), port 5432/tcp to be listening]]
+2026/12/18 13:57:10 🐳 Creating container for image postgres:16-alpine
+2026/12/18 13:57:10 ✅ Container created: 85ddd6203ff4
+2026/12/18 13:57:10 🐳 Starting container: 85ddd6203ff4
+2026/12/18 13:57:10 ✅ Container started: 85ddd6203ff4
+2026/12/18 13:57:10 ⏳ Waiting for container id 85ddd6203ff4 image: postgres:16-alpine. Waiting for: all of: [all of: [log message "database system is ready to accept connections" (occurrence: 2), port 5432/tcp to be listening]]
+2026/12/18 13:57:11 🔔 Container is ready: 598ffdc43397
+2026/12/18 13:57:11 🐳 Stopping container: 598ffdc43397
+2026/12/18 13:57:11 🔔 Container is ready: b22c0d46ebae
+2026/12/18 13:57:11 🐳 Stopping container: b22c0d46ebae
+2026/12/18 13:57:11 ✅ Container stopped: 598ffdc43397
+2026/12/18 13:57:11 🐳 Terminating container: 598ffdc43397
+2026/12/18 13:57:11 🚫 Container terminated: 598ffdc43397
+2026/12/18 13:57:11 🔔 Container is ready: 45af413634d6
+2026/12/18 13:57:11 ✅ Container stopped: b22c0d46ebae
+2026/12/18 13:57:11 🐳 Terminating container: b22c0d46ebae
+2026/12/18 13:57:11 🐳 Stopping container: 45af413634d6
+2026/12/18 13:57:11 🐳 Creating container for image postgres:16-alpine
+2026/12/18 13:57:11 🚫 Container terminated: b22c0d46ebae
+--- FAIL: TestNotifRepo_InsertOrCollapse_HappyPath (1.72s)
+    notification_repository_test.go:72: 
+        	Error Trace:	/Users/sharmila/bcbp-solutions/XpertPMS_Repo/Notification/Notification-router/notification-router/test/postgres/notification_repository_test.go:72
+        	Error:      	Received unexpected error:
+        	            	ERROR: permission denied for table notifications (SQLSTATE 42501)
+        	Test:       	TestNotifRepo_InsertOrCollapse_HappyPath
+2026/12/18 13:57:11 🐳 Creating container for image postgres:16-alpine
+2026/12/18 13:57:11 ✅ Container stopped: 45af413634d6
+2026/12/18 13:57:11 🐳 Terminating container: 45af413634d6
+2026/12/18 13:57:11 ✅ Container created: 836035f931dc
+2026/12/18 13:57:11 🐳 Starting container: 836035f931dc
+2026/12/18 13:57:11 🚫 Container terminated: 45af413634d6
+2026/12/18 13:57:11 ✅ Container created: 261b9e762556
+2026/12/18 13:57:11 🐳 Starting container: 261b9e762556
+2026/12/18 13:57:11 ✅ Container started: 836035f931dc
+2026/12/18 13:57:11 ⏳ Waiting for container id 836035f931dc image: postgres:16-alpine. Waiting for: all of: [all of: [log message "database system is ready to accept connections" (occurrence: 2), port 5432/tcp to be listening]]
+2026/12/18 13:57:12 🔔 Container is ready: 85ddd6203ff4
+2026/12/18 13:57:12 🐳 Creating container for image postgres:16-alpine
+2026/12/18 13:57:12 ✅ Container started: 261b9e762556
+2026/12/18 13:57:12 ⏳ Waiting for container id 261b9e762556 image: postgres:16-alpine. Waiting for: all of: [all of: [log message "database system is ready to accept connections" (occurrence: 2), port 5432/tcp to be listening]]
+2026/12/18 13:57:12 🐳 Stopping container: 85ddd6203ff4
+2026/12/18 13:57:12 ✅ Container created: 38cb8214222a
+2026/12/18 13:57:12 🐳 Starting container: 38cb8214222a
+2026/12/18 13:57:12 ✅ Container stopped: 85ddd6203ff4
+2026/12/18 13:57:12 🐳 Terminating container: 85ddd6203ff4
+2026/12/18 13:57:12 🚫 Container terminated: 85ddd6203ff4
+2026/12/18 13:57:12 ✅ Container started: 38cb8214222a
+2026/12/18 13:57:12 ⏳ Waiting for container id 38cb8214222a image: postgres:16-alpine. Waiting for: all of: [all of: [log message "database system is ready to accept connections" (occurrence: 2), port 5432/tcp to be listening]]
+2026/12/18 13:57:12 🐳 Creating container for image postgres:16-alpine
+2026/12/18 13:57:12 ✅ Container created: cc4794c8d088
+2026/12/18 13:57:12 🐳 Starting container: cc4794c8d088
+2026/12/18 13:57:12 ✅ Container started: cc4794c8d088
+2026/12/18 13:57:12 ⏳ Waiting for container id cc4794c8d088 image: postgres:16-alpine. Waiting for: all of: [all of: [log message "database system is ready to accept connections" (occurrence: 2), port 5432/tcp to be listening]]
+2026/12/18 13:57:13 🔔 Container is ready: 261b9e762556
+2026/12/18 13:57:13 🔔 Container is ready: 836035f931dc
+2026/12/18 13:57:13 🐳 Stopping container: 836035f931dc
+2026/12/18 13:57:13 🐳 Stopping container: 261b9e762556
+2026/12/18 13:57:13 ✅ Container stopped: 836035f931dc
+2026/12/18 13:57:13 🐳 Terminating container: 836035f931dc
+2026/12/18 13:57:13 ✅ Container stopped: 261b9e762556
+2026/12/18 13:57:13 🐳 Terminating container: 261b9e762556
+2026/12/18 13:57:13 🚫 Container terminated: 836035f931dc
+2026/12/18 13:57:13 🚫 Container terminated: 261b9e762556
+--- FAIL: TestDeliveryRepo_InsertBatch_HeldDelivery (1.89s)
+    delivery_repository_test.go:187: 
+        	Error Trace:	/Users/sharmila/bcbp-solutions/XpertPMS_Repo/Notification/Notification-router/notification-router/test/postgres/delivery_repository_test.go:187
+        	Error:      	Received unexpected error:
+        	            	ERROR: permission denied for table notification_deliveries (SQLSTATE 42501)
+        	Test:       	TestDeliveryRepo_InsertBatch_HeldDelivery
+        	Messages:   	InsertBatch with held delivery must not error
+2026/12/18 13:57:13 🔔 Container is ready: 38cb8214222a
+2026/12/18 13:57:13 🐳 Creating container for image postgres:16-alpine
+2026/12/18 13:57:13 🐳 Creating container for image postgres:16-alpine
+2026/12/18 13:57:13 🐳 Stopping container: 38cb8214222a
+2026/12/18 13:57:13 ✅ Container created: 92cbb5e79490
+2026/12/18 13:57:13 🐳 Starting container: 92cbb5e79490
+2026/12/18 13:57:13 ✅ Container created: eb2458a78382
+2026/12/18 13:57:13 🐳 Starting container: eb2458a78382
+2026/12/18 13:57:13 🔔 Container is ready: cc4794c8d088
+2026/12/18 13:57:13 ✅ Container stopped: 38cb8214222a
+2026/12/18 13:57:13 🐳 Terminating container: 38cb8214222a
+2026/12/18 13:57:14 🐳 Stopping container: cc4794c8d088
+2026/12/18 13:57:14 🚫 Container terminated: 38cb8214222a
+--- FAIL: TestDeliveryRepo_CancelHeldForUser (2.13s)
+    delivery_repository_test.go:255: 
+        	Error Trace:	/Users/sharmila/bcbp-solutions/XpertPMS_Repo/Notification/Notification-router/notification-router/test/postgres/delivery_repository_test.go:255
+        	Error:      	Received unexpected error:
+        	            	ERROR: permission denied for table notification_deliveries (SQLSTATE 42501)
+        	Test:       	TestDeliveryRepo_CancelHeldForUser
+        	Messages:   	CancelHeldForUser must not error
+2026/12/18 13:57:14 ✅ Container started: eb2458a78382
+2026/12/18 13:57:14 ⏳ Waiting for container id eb2458a78382 image: postgres:16-alpine. Waiting for: all of: [all of: [log message "database system is ready to accept connections" (occurrence: 2), port 5432/tcp to be listening]]
+2026/12/18 13:57:14 ✅ Container started: 92cbb5e79490
+2026/12/18 13:57:14 ⏳ Waiting for container id 92cbb5e79490 image: postgres:16-alpine. Waiting for: all of: [all of: [log message "database system is ready to accept connections" (occurrence: 2), port 5432/tcp to be listening]]
+2026/12/18 13:57:14 🐳 Creating container for image postgres:16-alpine
+2026/12/18 13:57:14 ✅ Container stopped: cc4794c8d088
+2026/12/18 13:57:14 🐳 Terminating container: cc4794c8d088
+2026/12/18 13:57:14 ✅ Container created: ecd9f8b9217b
+2026/12/18 13:57:14 🐳 Starting container: ecd9f8b9217b
+2026/12/18 13:57:14 🚫 Container terminated: cc4794c8d088
+--- FAIL: TestDeliveryRepo_MarkNotificationArchived (1.91s)
+    delivery_repository_test.go:366: 
+        	Error Trace:	/Users/sharmila/bcbp-solutions/XpertPMS_Repo/Notification/Notification-router/notification-router/test/postgres/delivery_repository_test.go:366
+        	Error:      	Received unexpected error:
+        	            	ERROR: permission denied for table notifications (SQLSTATE 42501)
+        	Test:       	TestDeliveryRepo_MarkNotificationArchived
+        	Messages:   	MarkNotificationArchived must not error
+2026/12/18 13:57:14 ✅ Container started: ecd9f8b9217b
+2026/12/18 13:57:14 ⏳ Waiting for container id ecd9f8b9217b image: postgres:16-alpine. Waiting for: all of: [all of: [log message "database system is ready to accept connections" (occurrence: 2), port 5432/tcp to be listening]]
+2026/12/18 13:57:14 🐳 Creating container for image postgres:16-alpine
+2026/12/18 13:57:14 ✅ Container created: 7da39f62720d
+2026/12/18 13:57:14 🐳 Starting container: 7da39f62720d
+2026/12/18 13:57:14 ✅ Container started: 7da39f62720d
+2026/12/18 13:57:14 ⏳ Waiting for container id 7da39f62720d image: postgres:16-alpine. Waiting for: all of: [all of: [log message "database system is ready to accept connections" (occurrence: 2), port 5432/tcp to be listening]]
+2026/12/18 13:57:15 🔔 Container is ready: eb2458a78382
+2026/12/18 13:57:15 🔔 Container is ready: 92cbb5e79490
+2026/12/18 13:57:15 🐳 Stopping container: eb2458a78382
+2026/12/18 13:57:15 🐳 Stopping container: 92cbb5e79490
+2026/12/18 13:57:15 ✅ Container stopped: eb2458a78382
+2026/12/18 13:57:15 🐳 Terminating container: eb2458a78382
+2026/12/18 13:57:15 ✅ Container stopped: 92cbb5e79490
+2026/12/18 13:57:15 🐳 Terminating container: 92cbb5e79490
+2026/12/18 13:57:15 🚫 Container terminated: eb2458a78382
+2026/12/18 13:57:15 🚫 Container terminated: 92cbb5e79490
+2026/12/18 13:57:15 🐳 Creating container for image postgres:16-alpine
+2026/12/18 13:57:15 🔔 Container is ready: ecd9f8b9217b
+2026/12/18 13:57:15 🐳 Creating container for image postgres:16-alpine
+2026/12/18 13:57:15 🐳 Stopping container: ecd9f8b9217b
+2026/12/18 13:57:15 ✅ Container created: 34578041afc5
+2026/12/18 13:57:15 🐳 Starting container: 34578041afc5
+2026/12/18 13:57:15 ✅ Container created: c0310f3f6831
+2026/12/18 13:57:15 🐳 Starting container: c0310f3f6831
+2026/12/18 13:57:15 ✅ Container stopped: ecd9f8b9217b
+2026/12/18 13:57:15 🐳 Terminating container: ecd9f8b9217b
+2026/12/18 13:57:15 ✅ Container started: 34578041afc5
+2026/12/18 13:57:15 ⏳ Waiting for container id 34578041afc5 image: postgres:16-alpine. Waiting for: all of: [all of: [log message "database system is ready to accept connections" (occurrence: 2), port 5432/tcp to be listening]]
+2026/12/18 13:57:15 ✅ Container started: c0310f3f6831
+2026/12/18 13:57:15 ⏳ Waiting for container id c0310f3f6831 image: postgres:16-alpine. Waiting for: all of: [all of: [log message "database system is ready to accept connections" (occurrence: 2), port 5432/tcp to be listening]]
+2026/12/18 13:57:15 🚫 Container terminated: ecd9f8b9217b
+2026/12/18 13:57:15 🔔 Container is ready: 7da39f62720d
+2026/12/18 13:57:16 🐳 Creating container for image postgres:16-alpine
+2026/12/18 13:57:16 🐳 Stopping container: 7da39f62720d
+2026/12/18 13:57:16 ✅ Container created: b8c1403657f8
+2026/12/18 13:57:16 🐳 Starting container: b8c1403657f8
+2026/12/18 13:57:16 ✅ Container stopped: 7da39f62720d
+2026/12/18 13:57:16 🐳 Terminating container: 7da39f62720d
+2026/12/18 13:57:16 🚫 Container terminated: 7da39f62720d
+2026/12/18 13:57:16 ✅ Container started: b8c1403657f8
+2026/12/18 13:57:16 ⏳ Waiting for container id b8c1403657f8 image: postgres:16-alpine. Waiting for: all of: [all of: [log message "database system is ready to accept connections" (occurrence: 2), port 5432/tcp to be listening]]
+2026/12/18 13:57:16 🐳 Creating container for image postgres:16-alpine
+2026/12/18 13:57:16 ✅ Container created: 6500644615dd
+2026/12/18 13:57:16 🐳 Starting container: 6500644615dd
+2026/12/18 13:57:16 ✅ Container started: 6500644615dd
+2026/12/18 13:57:16 ⏳ Waiting for container id 6500644615dd image: postgres:16-alpine. Waiting for: all of: [all of: [log message "database system is ready to accept connections" (occurrence: 2), port 5432/tcp to be listening]]
+2026/12/18 13:57:17 🔔 Container is ready: c0310f3f6831
+2026/12/18 13:57:17 🐳 Stopping container: c0310f3f6831
+2026/12/18 13:57:17 🔔 Container is ready: 34578041afc5
+2026/12/18 13:57:17 ✅ Container stopped: c0310f3f6831
+2026/12/18 13:57:17 🐳 Terminating container: c0310f3f6831
+2026/12/18 13:57:17 🐳 Stopping container: 34578041afc5
+2026/12/18 13:57:17 🚫 Container terminated: c0310f3f6831
+--- FAIL: TestDeliveryRepo_InsertBatch_Idempotent (1.96s)
+    delivery_repository_test.go:145: 
+        	Error Trace:	/Users/sharmila/bcbp-solutions/XpertPMS_Repo/Notification/Notification-router/notification-router/test/postgres/delivery_repository_test.go:145
+        	Error:      	Received unexpected error:
+        	            	ERROR: permission denied for table notification_deliveries (SQLSTATE 42501)
+        	Test:       	TestDeliveryRepo_InsertBatch_Idempotent
+        	Messages:   	first InsertBatch
+2026/12/18 13:57:17 🐳 Creating container for image postgres:16-alpine
+2026/12/18 13:57:17 ✅ Container stopped: 34578041afc5
+2026/12/18 13:57:17 🐳 Terminating container: 34578041afc5
+2026/12/18 13:57:17 🚫 Container terminated: 34578041afc5
+2026/12/18 13:57:17 ✅ Container created: bde2f37fac52
+2026/12/18 13:57:17 🐳 Starting container: bde2f37fac52
+2026/12/18 13:57:17 🔔 Container is ready: b8c1403657f8
+2026/12/18 13:57:17 🐳 Creating container for image postgres:16-alpine
+2026/12/18 13:57:17 ✅ Container started: bde2f37fac52
+2026/12/18 13:57:17 ⏳ Waiting for container id bde2f37fac52 image: postgres:16-alpine. Waiting for: all of: [all of: [log message "database system is ready to accept connections" (occurrence: 2), port 5432/tcp to be listening]]
+2026/12/18 13:57:17 🐳 Stopping container: b8c1403657f8
+2026/12/18 13:57:17 ✅ Container created: cbee040ff21c
+2026/12/18 13:57:17 🐳 Starting container: cbee040ff21c
+2026/12/18 13:57:17 ✅ Container stopped: b8c1403657f8
+2026/12/18 13:57:17 🐳 Terminating container: b8c1403657f8
+2026/12/18 13:57:18 ✅ Container started: cbee040ff21c
+2026/12/18 13:57:18 ⏳ Waiting for container id cbee040ff21c image: postgres:16-alpine. Waiting for: all of: [all of: [log message "database system is ready to accept connections" (occurrence: 2), port 5432/tcp to be listening]]
+2026/12/18 13:57:18 🚫 Container terminated: b8c1403657f8
+2026/12/18 13:57:18 🔔 Container is ready: 6500644615dd
+2026/12/18 13:57:18 🐳 Creating container for image postgres:16-alpine
+2026/12/18 13:57:18 🐳 Stopping container: 6500644615dd
+2026/12/18 13:57:18 ✅ Container created: 62fb176e9590
+2026/12/18 13:57:18 🐳 Starting container: 62fb176e9590
+2026/12/18 13:57:18 ✅ Container started: 62fb176e9590
+2026/12/18 13:57:18 ⏳ Waiting for container id 62fb176e9590 image: postgres:16-alpine. Waiting for: all of: [all of: [log message "database system is ready to accept connections" (occurrence: 2), port 5432/tcp to be listening]]
+2026/12/18 13:57:18 ✅ Container stopped: 6500644615dd
+2026/12/18 13:57:18 🐳 Terminating container: 6500644615dd
+2026/12/18 13:57:18 🚫 Container terminated: 6500644615dd
+--- FAIL: TestDeliveryRepo_InsertBatch_HappyPath (2.11s)
+    delivery_repository_test.go:118: 
+        	Error Trace:	/Users/sharmila/bcbp-solutions/XpertPMS_Repo/Notification/Notification-router/notification-router/test/postgres/delivery_repository_test.go:118
+        	Error:      	Received unexpected error:
+        	            	ERROR: permission denied for table notification_deliveries (SQLSTATE 42501)
+        	Test:       	TestDeliveryRepo_InsertBatch_HappyPath
+        	Messages:   	InsertBatch must not error
+2026/12/18 13:57:18 🔔 Container is ready: bde2f37fac52
+2026/12/18 13:57:19 🐳 Stopping container: bde2f37fac52
+2026/12/18 13:57:19 ✅ Container stopped: bde2f37fac52
+2026/12/18 13:57:19 🐳 Terminating container: bde2f37fac52
+2026/12/18 13:57:19 🔔 Container is ready: cbee040ff21c
+2026/12/18 13:57:19 🚫 Container terminated: bde2f37fac52
+2026/12/18 13:57:19 🐳 Stopping container: cbee040ff21c
+2026/12/18 13:57:19 ✅ Container stopped: cbee040ff21c
+2026/12/18 13:57:19 🐳 Terminating container: cbee040ff21c
+2026/12/18 13:57:19 🚫 Container terminated: cbee040ff21c
+2026/12/18 13:57:19 🔔 Container is ready: 62fb176e9590
+2026/12/18 13:57:19 🐳 Stopping container: 62fb176e9590
+2026/12/18 13:57:19 ✅ Container stopped: 62fb176e9590
+2026/12/18 13:57:19 🐳 Terminating container: 62fb176e9590
+2026/12/18 13:57:19 🚫 Container terminated: 62fb176e9590
+FAIL
+coverage: 58.5% of statements in github.com/BCBP-SOLUTIONS-FZC-LLC/notification-router/internal/adapter/inbound/consumer, github.com/BCBP-SOLUTIONS-FZC-LLC/notification-router/internal/adapter/inbound/sqspipeline, github.com/BCBP-SOLUTIONS-FZC-LLC/notification-router/internal/adapter/outbound/eventbus, github.com/BCBP-SOLUTIONS-FZC-LLC/notification-router/internal/adapter/outbound/httpx, github.com/BCBP-SOLUTIONS-FZC-LLC/notification-router/internal/adapter/outbound/metrics, github.com/BCBP-SOLUTIONS-FZC-LLC/notification-router/internal/adapter/outbound/postgres, github.com/BCBP-SOLUTIONS-FZC-LLC/notification-router/internal/adapter/outbound/valkey, github.com/BCBP-SOLUTIONS-FZC-LLC/notification-router/internal/adapter/outbound/valkey/valkeytest, github.com/BCBP-SOLUTIONS-FZC-LLC/notification-router/internal/core/domain, github.com/BCBP-SOLUTIONS-FZC-LLC/notification-router/internal/core/port, github.com/BCBP-SOLUTIONS-FZC-LLC/notification-router/internal/core/service, github.com/BCBP-SOLUTIONS-FZC-LLC/notification-router/pkg/requestctx
+FAIL	github.com/BCBP-SOLUTIONS-FZC-LLC/notification-router/test/postgres	41.024s
+FAIL
+L
