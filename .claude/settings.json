@@ -1,4 +1,7 @@
 {
+  "enabledPlugins": {
+    "claude-code-setup@anthropic-plugin-directory": true
+  },
   "hooks": {
     "PreToolUse": [
       {

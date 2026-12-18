@@ -10,12 +10,16 @@ bin/
 *.test
 
 # Code coverage profiles and other test artifacts
-*.out
+.coverage/
+coverage.out
 coverage.html
 coverage.txt
 coverage.xml
 *.coverprofile
 profile.cov
+
+# Claude Code auto-generated files (not project config)
+.claude/scheduled_tasks.lock
 
 # Dependency directories
 # vendor/
