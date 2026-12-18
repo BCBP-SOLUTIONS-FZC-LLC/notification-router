@@ -1,0 +1,126 @@
+services:
+  postgres:
+    image: postgres:19-alpine
+    environment:
+      # The superuser is a separate role: scripts/init-db.sql creates the
+      # RLS-bound app role (notification_router) and the BYPASSRLS migrator
+      # (notification_migrator). A superuser bypasses RLS, so the app must
+      # never be it.
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: devpassword
+      POSTGRES_DB: notification
+    ports:
+      # Host 5534 → container 5432.
+      - "5534:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql
+      - ./scripts/init-db.sql:/docker-entrypoint-initdb.d/init-db.sql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d notification"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  pgbouncer:
+    image: edoburu/pgbouncer:v1.26.1-p0
+    ports:
+      # Host 5533 → container 5432.
+      - "5533:5432"
+    environment:
+      DB_HOST: postgres
+      DB_PORT: 5432
+      DB_USER: notification_router
+      DB_PASSWORD: devpassword
+      DB_NAME: notification
+      POOL_MODE: transaction
+      MAX_CLIENT_CONN: 100
+      DEFAULT_POOL_SIZE: 5
+      AUTH_TYPE: scram-sha-256
+      IGNORE_STARTUP_PARAMETERS: extra_float_digits
+      SERVER_TLS_SSLMODE: disable
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h localhost -p 5432 -U notification_router || exit 1"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  valkey:
+    # valkey/valkey matches CLAUDE.md requirement and mirrors the reference
+    # service's image (valkey/valkey:9.2.1-alpine used in iam-org-membership).
+    image: valkey/valkey:7.2
+    ports:
+      # Host 6380 → container 6379.
+      - "6380:6379"
+    healthcheck:
+      test: ["CMD", "valkey-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  floci:
+    # Floci — open-source (MIT), always-free AWS emulator; drop-in LocalStack
+    # replacement. Unlike LocalStack Community, Glue Schema Registry ships in
+    # the free tier, so this single service covers SNS + SQS + Glue with no
+    # Pro tier / auth token needed — scripts/init-floci.sh provisions the
+    # single notification-events Glue registry and all produced schemas
+    # alongside the SNS/SQS topology (2 topics, 9 intake queues + DLQs,
+    # 9 subscriptions).
+    image: floci/floci:2.6.0-compat
+    ports:
+      # Host 4566 → container 4566.
+      - "4566:4566"
+    environment:
+      FLOCI_DEFAULT_REGION: us-east-1
+      FLOCI_DEFAULT_ACCOUNT_ID: "000000000000"
+      # Rewrites the host in SQS QueueUrl / SNS TopicArn responses so the
+      # floci-ui container — which resolves those URLs from inside its own
+      # container — can actually reach them.
+      FLOCI_HOSTNAME: floci
+      # init-floci.sh makes many sequential aws CLI round-trips (topics,
+      # queues, DLQs, subscriptions, Glue registry + schemas); give real
+      # headroom.
+      FLOCI_INIT_HOOKS_TIMEOUT_SECONDS: "90"
+    volumes:
+      - floci_data:/app/data
+      - ./scripts/init-floci.sh:/etc/floci/init/ready.d/init-floci.sh
+      - ./internal/adapter/outbound/eventbus/schemas:/etc/floci/init/schemas:ro
+    healthcheck:
+      # The compat image's AWS CLI defaults to region us-east-1 — which
+      # matches notification-router's region, so no --region override needed
+      # beyond the standard env.
+      #
+      # Checks for NotificationCreated (one of the last schemas init-floci.sh
+      # registers) — not just SNS reachability — so the healthcheck only
+      # passes after GlueCodec's schemas are fully provisioned.
+      test: ["CMD", "aws", "--region", "us-east-1", "glue", "get-schema",
+             "--schema-id", "RegistryName=notification-events,SchemaName=NotificationCreated"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  floci-ui:
+    # Web console for floci — browse SNS/SQS/Glue resources at
+    # http://localhost:4500 instead of the aws CLI.
+    image: floci/floci-ui:0.10.0
+    ports:
+      - "4500:4500"
+    environment:
+      AWS_REGION: us-east-1
+      AWS_ACCESS_KEY_ID: test
+      AWS_SECRET_ACCESS_KEY: test
+      # floci-ui's own connectivity probe reads FLOCI_ENDPOINT (not
+      # AWS_ENDPOINT_URL) to know where floci lives from inside its own
+      # container.
+      FLOCI_ENDPOINT: http://floci:4566
+      AWS_ENDPOINT_URL: http://floci:4566
+      PORT: "4500"
+    depends_on:
+      floci:
+        condition: service_healthy
+
+volumes:
+  postgres_data:
+  floci_data:

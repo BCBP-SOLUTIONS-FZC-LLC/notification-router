@@ -1,0 +1,160 @@
+version: 3
+workdir: .
+
+allow:
+  depOnAnyVendor: true
+  # Deep-scan follows method calls through the composition root and flags every
+  # DI wire (e.g. cmd passing an outbound adapter to a service constructor) as
+  # a cross-layer dependency. That's how Clean Architecture is supposed to work
+  # in main.go — keep import-level checks only.
+  deepScan: false
+
+# Tests, dev scripts, and deploy manifests are not part of the runtime
+# architecture. Excluding them keeps the linter focused on production code.
+exclude:
+  - test
+  - scripts
+  - deploy
+  - tools
+
+excludeFiles:
+  - '.*_test\.go$'
+
+components:
+  # Pure domain value types — no internal imports.
+  domain:
+    in: internal/core/domain
+
+  # Port interfaces (inbound + outbound) — depend only on domain.
+  port:
+    in: internal/core/port
+
+  # Core processing service — depends on domain, port, requestctx, observability.
+  service:
+    in: internal/core/service
+
+  # Load-bearing RLS GUC helper (WithTenant → pgcommon.WithGUCSet).
+  requestctx:
+    in: pkg/requestctx
+
+  # Embedded JSON schemas for domain events (used by eventbus validating codec).
+  eventschema:
+    in: internal/adapter/outbound/eventbus/schemas
+
+  # Cross-cutting Prometheus counters/histograms. Imported by inbound consumers
+  # and outbound adapters.
+  observability:
+    in: internal/adapter/outbound/metrics
+
+  # Shared HTTP transport (otelhttp-instrumented http.Client) used by every
+  # outbound HTTP client adapter.
+  httptransport:
+    in: internal/adapter/outbound/httpx
+
+  # Inbound SQS consumers (one file per queue group, 9 total).
+  adapters_inbound:
+    in:
+      - internal/adapter/inbound/consumer
+
+  # The inbound SQS pipeline wrapped around every consumer's Handle (DLQ
+  # shortcut, consumed-schema validation, consumer span, consumer
+  # construction). Its own component because it wraps adapters_inbound.
+  inbound_pipeline:
+    in: internal/adapter/inbound/sqspipeline
+
+  # Outbound adapters: postgres repositories, valkey counter, eventbus
+  # publisher/outbox, outbound HTTP clients (IAM, user-profile, tender,
+  # billing).
+  adapters_outbound:
+    in:
+      - internal/adapter/outbound/postgres
+      - internal/adapter/outbound/valkey
+      - internal/adapter/outbound/eventbus
+      - internal/adapter/outbound/iamclient
+      - internal/adapter/outbound/userprofileclient
+      - internal/adapter/outbound/tenderclient
+      - internal/adapter/outbound/billingclient
+
+  # Composition root: wires everything, owns 9 SQS consumers, outbox runner,
+  # metrics mux, graceful shutdown. Single binary only — no cmd/reconciler,
+  # no cmd/migrate.
+  cmd:
+    in:
+      - cmd/router
+
+deps:
+  # domain: no internal imports at all — pure value types only.
+  domain:
+    anyVendorDeps: true
+
+  # port: only domain.
+  port:
+    mayDependOn:
+      - domain
+
+  # service: domain + port + requestctx + observability.
+  service:
+    mayDependOn:
+      - domain
+      - port
+      - requestctx
+      - observability
+
+  # requestctx: no internal deps.
+  requestctx:
+    anyVendorDeps: true
+
+  # eventschema: pure embedded assets, no internal deps.
+  eventschema:
+    anyVendorDeps: true
+
+  # observability: instrumentation only.
+  observability:
+    anyVendorDeps: true
+
+  # inbound adapters: service + port + domain + requestctx + observability.
+  adapters_inbound:
+    mayDependOn:
+      - service
+      - port
+      - domain
+      - requestctx
+      - observability
+
+  inbound_pipeline:
+    mayDependOn:
+      - adapters_inbound
+      - port
+      - domain
+      - observability
+
+  # outbound adapters: port + domain + eventschema + observability +
+  # httptransport (shared otelhttp client used by all outbound HTTP clients).
+  adapters_outbound:
+    mayDependOn:
+      - port
+      - domain
+      - eventschema
+      - observability
+      - httptransport
+
+  # httptransport: http.Client construction; requestctx only for the
+  # request ID it forwards (x-request-id).
+  httptransport:
+    anyVendorDeps: true
+    mayDependOn:
+      - requestctx
+
+  # composition root: wires everything.
+  cmd:
+    mayDependOn:
+      - domain
+      - port
+      - service
+      - requestctx
+      - eventschema
+      - observability
+      - adapters_inbound
+      - inbound_pipeline
+      - adapters_outbound
+      - httptransport

@@ -1,0 +1,182 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+env:
+  GO_VERSION: "1.26"
+  GOLANGCI_LINT_VERSION: "v1.62"
+
+jobs:
+  validate-quality:
+    name: Validate quality
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: true
+
+      - name: go mod tidy check
+        run: |
+          go mod tidy
+          git diff --exit-code go.mod go.sum
+
+      - name: gofmt check
+        run: |
+          diff <(gofmt -l ./...) <(echo -n) || { echo "Files not gofmt'd:"; gofmt -l ./...; exit 1; }
+
+      - name: go vet
+        run: go vet ./...
+
+      - name: golangci-lint
+        uses: golangci/golangci-lint-action@v6
+        with:
+          version: ${{ env.GOLANGCI_LINT_VERSION }}
+          args: --timeout=5m
+
+      - name: go-arch-lint
+        run: |
+          go run github.com/fe3dback/go-arch-lint@latest check --project-path . --config .go-arch-lint.yml
+
+      - name: Check for session-scoped SET app.tenant_id (RLS-6)
+        run: |
+          if grep -rn --include="*.go" --include="*.sql" \
+            -E '\bSET\s+("?app\.tenant_id"?)\s*=' \
+            cmd/ internal/ | grep -v 'SET LOCAL' | grep -v 'set_config'; then
+            echo "ERROR: session-scoped SET app.tenant_id found — violates RLS-6. Use pgcommon.WithGUCSet / requestctx.WithTenant."
+            exit 1
+          fi
+
+      - name: Check outbox.Enqueue* only in eventbus/publisher.go (OUTBOX-1)
+        run: |
+          if grep -rn --include="*.go" \
+            -E '\boutbox\.(Enqueue|EnqueueOrdered)\s*\(' \
+            cmd/ internal/ pkg/ | grep -v 'internal/adapter/outbound/eventbus/publisher.go' | grep -v '_test.go'; then
+            echo "ERROR: outbox.Enqueue* called outside eventbus/publisher.go — violates OUTBOX-1."
+            exit 1
+          fi
+
+      - name: Check SNS/SQS SDK only in cmd/router/main.go (events-bypass)
+        run: |
+          if grep -rn --include="*.go" \
+            -E '"github\.com/aws/aws-sdk-go-v2/service/(sns|sqs)' \
+            internal/ pkg/ | grep -v '_test.go'; then
+            echo "ERROR: SNS/SQS SDK imported outside cmd/ — violates events-bypass invariant."
+            exit 1
+          fi
+
+      - name: Check no migration files in this repo (MIG-NO-EDIT)
+        run: |
+          if find internal/adapter/outbound/postgres/migrations -name "*.sql" 2>/dev/null | grep -q .; then
+            echo "ERROR: Migration SQL files found in notification-router — migrations are owned by notification-common."
+            exit 1
+          fi
+
+  test:
+    name: Test (unit + postgres + integration)
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: notification_migrator
+          POSTGRES_PASSWORD: test
+          POSTGRES_DB: notification_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+      valkey:
+        image: valkey/valkey:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "valkey-cli ping"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: true
+
+      - name: Run unit tests
+        run: go test -race -count=1 ./test/unit/... ./internal/... ./pkg/...
+
+      - name: Run postgres tests (RLS, idempotency, atomic)
+        env:
+          DATABASE_URL: postgres://notification_migrator:test@localhost:5432/notification_test?sslmode=disable
+          VALKEY_URL: redis://localhost:6379/0
+        run: go test -race -count=1 -tags postgres ./test/postgres/...
+
+      - name: Run integration tests (testcontainers)
+        env:
+          VALKEY_URL: redis://localhost:6379/0
+        run: go test -race -count=1 -tags integration ./test/integration/...
+
+      - name: Upload coverage
+        uses: codecov/codecov-action@v4
+        with:
+          file: ./coverage.out
+          flags: unittests
+
+  build:
+    name: Build
+    runs-on: ubuntu-latest
+    needs: [validate-quality, test]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: true
+
+      - name: Build router binary
+        run: go build -v -o bin/notification-router ./cmd/router/...
+
+      - name: Verify library packages compile
+        run: go build ./internal/... ./pkg/...
+
+  schema-check:
+    name: Schema check
+    runs-on: ubuntu-latest
+    needs: [validate-quality]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: true
+
+      - name: schema-gov extract drift check
+        run: |
+          # Check that embedded JSON schemas match what schema-gov extract would produce
+          # Requires platform-schemagov Python CLI installed in CI
+          if command -v schema-gov &>/dev/null; then
+            schema-gov extract --check ./internal/adapter/outbound/eventbus/schemas/
+          else
+            echo "schema-gov not installed; skipping extract check (install platform-schemagov for full CI)"
+          fi
+
+      - name: Verify Go embedded schemas parse correctly
+        run: go test -run TestEmbeddedSchemas ./internal/adapter/outbound/eventbus/...
