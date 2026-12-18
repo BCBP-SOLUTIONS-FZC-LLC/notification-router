@@ -143,57 +143,59 @@ func mustShared[C prometheus.Collector](c C, err error) C {
 }
 
 // registerServiceMetrics builds the Tier-3 notification_router_* collectors.
+// gincommon.NewCounterVec signature: (Registerer, name, help, labels...)
+// gincommon.NewHistogramVec signature: (Registerer, name, help, buckets, labels...)
 func registerServiceMetrics() {
-	ProcessedEventsDuplicatesTotal = mustTier3(gincommon.NewCounterVec(nil, prometheus.CounterOpts{
-		Name: "notification_router_processed_events_duplicates_total",
-		Help: "Total redelivered SQS messages skipped by the processed_events inbox (DEDUP-1).",
-	}, []string{"consumer"}))
+	ProcessedEventsDuplicatesTotal = mustTier3(gincommon.NewCounterVec(nil,
+		"notification_router_processed_events_duplicates_total",
+		"Total redelivered SQS messages skipped by the processed_events inbox (DEDUP-1).",
+		"consumer"))
 
-	DependencyCallDurationSeconds = mustTier3(gincommon.NewHistogramVec(nil, prometheus.HistogramOpts{
-		Name:    "notification_router_dependency_call_duration_seconds",
-		Help:    "Client-observed wall time of one outbound peer call.",
-		Buckets: prometheus.DefBuckets,
-	}, []string{"target_service", "endpoint"}))
+	DependencyCallDurationSeconds = mustTier3(gincommon.NewHistogramVec(nil,
+		"notification_router_dependency_call_duration_seconds",
+		"Client-observed wall time of one outbound peer call.",
+		prometheus.DefBuckets,
+		"target_service", "endpoint"))
 
-	ConsumedEventRejected = mustTier3(gincommon.NewCounterVec(nil, prometheus.CounterOpts{
-		Name: "notification_router_consumed_event_rejected_total",
-		Help: "Total consumed events permanently rejected and forwarded to DLQ.",
-	}, []string{"event_type", "reason"}))
+	ConsumedEventRejected = mustTier3(gincommon.NewCounterVec(nil,
+		"notification_router_consumed_event_rejected_total",
+		"Total consumed events permanently rejected and forwarded to DLQ.",
+		"event_type", "reason"))
 
-	UnknownEventAcknowledged = mustTier3(gincommon.NewCounterVec(nil, prometheus.CounterOpts{
-		Name: "notification_router_unknown_event_acknowledged_total",
-		Help: "Total events silently acked because no handler is registered for their type.",
-	}, []string{"event_type"}))
+	UnknownEventAcknowledged = mustTier3(gincommon.NewCounterVec(nil,
+		"notification_router_unknown_event_acknowledged_total",
+		"Total events silently acked because no handler is registered for their type.",
+		"event_type"))
 
-	NotificationsWrittenTotal = mustTier3(gincommon.NewCounterVec(nil, prometheus.CounterOpts{
-		Name: "notification_router_notifications_written_total",
-		Help: "Total notification rows inserted into the notifications table.",
-	}, []string{"type_code", "urgency"}))
+	NotificationsWrittenTotal = mustTier3(gincommon.NewCounterVec(nil,
+		"notification_router_notifications_written_total",
+		"Total notification rows inserted into the notifications table.",
+		"type_code", "urgency"))
 
-	DeliveriesWrittenTotal = mustTier3(gincommon.NewCounterVec(nil, prometheus.CounterOpts{
-		Name: "notification_router_deliveries_written_total",
-		Help: "Total delivery rows inserted into the notification_deliveries table.",
-	}, []string{"channel", "status"}))
+	DeliveriesWrittenTotal = mustTier3(gincommon.NewCounterVec(nil,
+		"notification_router_deliveries_written_total",
+		"Total delivery rows inserted into the notification_deliveries table.",
+		"channel", "status"))
 
-	CollapseTotal = mustTier3(gincommon.NewCounterVec(nil, prometheus.CounterOpts{
-		Name: "notification_router_collapse_total",
-		Help: "Total events collapsed into an existing unread notification (COLLAPSE-1).",
-	}, []string{"type_code"}))
+	CollapseTotal = mustTier3(gincommon.NewCounterVec(nil,
+		"notification_router_collapse_total",
+		"Total events collapsed into an existing unread notification (COLLAPSE-1).",
+		"type_code"))
 
-	TenantGateTotal = mustTier3(gincommon.NewCounterVec(nil, prometheus.CounterOpts{
-		Name: "notification_router_tenant_gate_total",
-		Help: "Total events blocked by TENANT-GATE-1 (suspended/trial_expired tenant).",
-	}, []string{"type_code"}))
+	TenantGateTotal = mustTier3(gincommon.NewCounterVec(nil,
+		"notification_router_tenant_gate_total",
+		"Total events blocked by TENANT-GATE-1 (suspended/trial_expired tenant).",
+		"type_code"))
 
-	UserGateTotal = mustTier3(gincommon.NewCounterVec(nil, prometheus.CounterOpts{
-		Name: "notification_router_user_gate_total",
-		Help: "Total events blocked by USER-GATE-1 (no active recipients after filtering).",
-	}, []string{"type_code"}))
+	UserGateTotal = mustTier3(gincommon.NewCounterVec(nil,
+		"notification_router_user_gate_total",
+		"Total events blocked by USER-GATE-1 (no active recipients after filtering).",
+		"type_code"))
 
-	CacheErrors = mustTier3(gincommon.NewCounterVec(nil, prometheus.CounterOpts{
-		Name: "notification_router_cache_errors_total",
-		Help: "Total failed Valkey cache operations (excludes cache misses).",
-	}, []string{"operation"}))
+	CacheErrors = mustTier3(gincommon.NewCounterVec(nil,
+		"notification_router_cache_errors_total",
+		"Total failed Valkey cache operations (excludes cache misses).",
+		"operation"))
 }
 
 // mustTier3 panics on any registration error. Tier-3 metrics are

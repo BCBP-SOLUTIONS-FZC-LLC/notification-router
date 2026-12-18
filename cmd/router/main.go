@@ -100,7 +100,7 @@ func main() {
 	if err != nil {
 		panic("init tracing: " + err.Error())
 	}
-	defer func() { _ = shutdownTracing(context.Background()) }()
+	defer shutdownTracing()
 
 	// All three port.Set* calls below are the ONLY places in this binary that
 	// touch the OTel trace API directly. Every other trace interaction goes
@@ -540,7 +540,7 @@ func loggerEnv(appEnv string) string {
 
 // buildTopicCodec returns a GlueCodec when registryName is set, or a
 // NoopCodec when unset (dev/test without a Glue registry).
-func buildTopicCodec(ctx context.Context, client *glue.Client, registryName string, schemaNames []string) (eventbusadapter.Codec, error) {
+func buildTopicCodec(ctx context.Context, client *glue.Client, registryName string, schemaNames []string) (events.Codec, error) {
 	if registryName == "" {
 		return eventbusadapter.NoopCodec{}, nil
 	}
@@ -549,7 +549,7 @@ func buildTopicCodec(ctx context.Context, client *glue.Client, registryName stri
 
 // buildTopicPublisher returns an SNS publisher when topicARN is set, or
 // NoopPublisher when unset (dev/test with no SNS running).
-func buildTopicPublisher(topicARN string, codec eventbusadapter.Codec, log port.Logger) (events.Publisher, error) {
+func buildTopicPublisher(topicARN string, codec events.Codec, log port.Logger) (events.Publisher, error) {
 	if topicARN == "" {
 		return eventbusadapter.NoopPublisher{}, nil
 	}

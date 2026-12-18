@@ -33,3 +33,10 @@ var _ Codec = NoopCodec{}
 func (NoopCodec) Encode(_ context.Context, _ string, payload json.RawMessage) ([]byte, string, error) {
 	return payload, "", nil
 }
+
+// Decode passes encoded through unchanged. This satisfies platform-events'
+// events.Codec interface so NoopCodec can be passed to events.WithCodec at
+// the SNS-publish stage (dev/test when no Glue registry is configured).
+func (NoopCodec) Decode(_ context.Context, _ string, encoded []byte) (json.RawMessage, error) {
+	return encoded, nil
+}

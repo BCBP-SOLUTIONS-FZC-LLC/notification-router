@@ -75,6 +75,12 @@ components:
       - internal/adapter/outbound/tenderclient
       - internal/adapter/outbound/billingclient
 
+  # Test-only export companion: re-exports private valkey helpers
+  # (keyType, logKeys, cacheErr) for the test/unit/cache_test.go suite.
+  # Never imported by production code (only test/unit imports valkeytest).
+  valkeytest:
+    in: internal/adapter/outbound/valkey/valkeytest
+
   # Composition root: wires everything, owns 9 SQS consumers, outbox runner,
   # metrics mux, graceful shutdown. Single binary only — no cmd/reconciler,
   # no cmd/migrate.
@@ -144,6 +150,11 @@ deps:
     anyVendorDeps: true
     mayDependOn:
       - requestctx
+
+  # valkeytest: may only depend on the valkey adapter it re-exports.
+  valkeytest:
+    mayDependOn:
+      - adapters_outbound
 
   # composition root: wires everything.
   cmd:
