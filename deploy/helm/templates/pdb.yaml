@@ -1,0 +1,20 @@
+{{- if .Values.podDisruptionBudget.enabled }}
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ include "notification-router.fullname" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "notification-router.labels" . | nindent 4 }}
+spec:
+  # minAvailable: 1 ensures at least one SQS consumer replica is always
+  # running during node drains and rolling upgrades. With maxSurge: 0 and hard
+  # pod anti-affinity (each pod on a distinct node), a drain that terminates
+  # one node's pod is safe as long as the remaining replica(s) can absorb the
+  # queue load. at-least-once delivery + processed_events dedup (DEDUP-1)
+  # makes a brief reduction in consumer parallelism safe.
+  minAvailable: {{ .Values.podDisruptionBudget.minAvailable }}
+  selector:
+    matchLabels:
+      {{- include "notification-router.selectorLabels" . | nindent 6 }}
+{{- end }}

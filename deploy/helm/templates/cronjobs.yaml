@@ -1,0 +1,108 @@
+{{- /*
+CronJob: processed-events-prune (LLD §9.4 / §13.1).
+
+Prunes expired rows from the processed_events deduplication table, which is
+owned by platform-events/v2 and grows without bound unless regularly cleaned.
+This keeps the idempotency table from growing unbounded (DEDUP-1).
+
+Runs the SAME image as the server Deployment with `command` overridden to
+/router and `--job=processed-events-prune` selecting the prune handler.
+Singleton per schedule (concurrencyPolicy: Forbid).
+
+The CronJob reads DATABASE_URL only (cronjobSecretKeys) — it touches only
+Postgres, so it needs neither SQS / SNS / Valkey credentials nor the
+downstream base URLs. It therefore never holds the full secret surface.
+
+notification-jobs owns cascade-hold release timing; this CronJob owns only
+the prune of the processed_events rows owned by platform-events/v2.
+*/ -}}
+{{- range $key, $job := .Values.cronjobs }}
+{{- if $job.enabled }}
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: {{ include "notification-router.fullname" $ }}-{{ $job.jobName }}
+  labels:
+    {{- include "notification-router.labels" $ | nindent 4 }}
+    app.kubernetes.io/component: cronjob-{{ $job.jobName }}
+spec:
+  schedule: {{ $job.schedule | quote }}
+  concurrencyPolicy: {{ $job.concurrencyPolicy }}
+  successfulJobsHistoryLimit: {{ $job.successfulJobsHistoryLimit }}
+  failedJobsHistoryLimit: {{ $job.failedJobsHistoryLimit }}
+  jobTemplate:
+    spec:
+      activeDeadlineSeconds: {{ $job.activeDeadlineSeconds }}
+      backoffLimit: 2
+      template:
+        metadata:
+          labels:
+            {{- include "notification-router.selectorLabels" $ | nindent 12 }}
+            app.kubernetes.io/component: cronjob-{{ $job.jobName }}
+          annotations:
+            {{- if $.Values.existingSecret }}
+            rotationEpoch: {{ $.Values.rotationEpoch | default "0" | quote }}
+            {{- else }}
+            checksum/secret: {{ include (print $.Template.BasePath "/secret.yaml") $ | sha256sum }}
+            {{- end }}
+        spec:
+          {{- with $.Values.imagePullSecrets }}
+          imagePullSecrets:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          # Own ServiceAccount inherits the server's IRSA role for SQS/SNS/Glue.
+          # The prune job only touches Postgres; no AWS access is required, but
+          # a separate ServiceAccount is not provisioned here — add one under
+          # cronjobServiceAccount if isolation is needed in future.
+          serviceAccountName: {{ include "notification-router.serviceAccountName" $ }}
+          automountServiceAccountToken: false
+          restartPolicy: OnFailure
+          securityContext:
+            {{- toYaml $.Values.podSecurityContext | nindent 12 }}
+          containers:
+            - name: router
+              image: "{{ $.Values.image.repository }}:{{ include "notification-router.imageTag" $ }}"
+              imagePullPolicy: {{ $.Values.image.pullPolicy }}
+              # Same image as the server Deployment (single binary) — override
+              # the entrypoint to run the pruner sub-command instead of the
+              # default consumer loop.
+              command: ["/router"]
+              args:
+                - "--job=processed-events-prune"
+              securityContext:
+                {{- toYaml $.Values.securityContext | nindent 16 }}
+              env:
+                - name: BUILD_VERSION
+                  value: {{ include "notification-router.imageTag" $ | quote }}
+                {{- range $envKey, $envVal := $.Values.env }}
+                - name: {{ $envKey }}
+                  value: {{ $envVal | quote }}
+                {{- end }}
+                {{- $secretName := include "notification-router.secretName" $ }}
+                {{- /* Only the keys the prune job reads — DATABASE_URL only. */}}
+                {{- range $.Values.cronjobSecretKeys }}
+                - name: {{ . }}
+                  valueFrom:
+                    secretKeyRef:
+                      name: {{ $secretName }}
+                      key: {{ . }}
+                {{- end }}
+              resources:
+                {{- toYaml $job.resources | nindent 16 }}
+              volumeMounts:
+                - name: tmp
+                  mountPath: /tmp
+          volumes:
+            - name: tmp
+              emptyDir: {}
+          {{- with $.Values.nodeSelector }}
+          nodeSelector:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- with $.Values.tolerations }}
+          tolerations:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+---
+{{- end }}
+{{- end }}

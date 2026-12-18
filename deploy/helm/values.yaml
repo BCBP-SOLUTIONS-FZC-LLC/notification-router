@@ -1,0 +1,334 @@
+# ──────────────────────────────────────────────────────────────────────────────
+# notification-router — base Helm values
+#
+# This service is a PURE SQS CONSUMER. It has NO HTTP server or inbound user
+# traffic. The only port exposed is METRICS_PORT (9090) for Prometheus scraping.
+#
+# Schema migrations are owned by notification-common and executed by
+# notification-api's Helm hook before this service starts. RUN_MIGRATIONS is
+# therefore always false here; override per-environment if needed for local dev.
+#
+# Environment-specific overrides live in values-dev.yaml, values-staging.yaml,
+# and values-prod.yaml. This file defines every knob with safe defaults.
+# ──────────────────────────────────────────────────────────────────────────────
+
+# ── Image ──────────────────────────────────────────────────────────────────────
+image:
+  repository: ghcr.io/bcbp-solutions-fzc-llc/notification-router
+  pullPolicy: IfNotPresent
+  # Overridden by CI via --set image.tag=<git-sha>
+  tag: "latest"
+
+imagePullSecrets: []
+
+# ── Replica count (overridden by HPA in prod/staging) ─────────────────────────
+replicaCount: 1
+
+# ── Service account ───────────────────────────────────────────────────────────
+serviceAccount:
+  create: true
+  annotations: {}
+  name: ""
+
+# ── Pod annotations / labels ──────────────────────────────────────────────────
+podAnnotations:
+  prometheus.io/scrape: "true"
+  prometheus.io/port: "9090"
+  prometheus.io/path: "/metrics"
+
+podLabels:
+  app.kubernetes.io/component: notification-router
+  bcbp.io/domain: notifications
+  bcbp.io/tier: worker
+
+# ── Security contexts ─────────────────────────────────────────────────────────
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 65534
+  fsGroup: 65534
+
+securityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities:
+    drop:
+      - ALL
+
+# ── Service — metrics port only (no HTTP ingress) ─────────────────────────────
+# notification-router has no HTTP server. The Service exists solely to give
+# the Prometheus ServiceMonitor a stable endpoint for metrics scraping.
+service:
+  type: ClusterIP
+  metricsPort: 9090
+  # NOTE: There is intentionally no "port" / APP_PORT field here.
+  #       Do not add an HTTP port — this service is not an HTTP server.
+
+# ── Ingress — disabled; this service has no HTTP inbound traffic ──────────────
+ingress:
+  enabled: false
+
+# ── Resources ─────────────────────────────────────────────────────────────────
+resources:
+  requests:
+    cpu: "100m"
+    memory: "256Mi"
+  limits:
+    cpu: "500m"
+    memory: "512Mi"
+
+# ── HPA — CPU / memory only (no RPS metric because there is no HTTP server) ───
+autoscaling:
+  enabled: false
+  minReplicas: 1
+  maxReplicas: 4
+  targetCPUUtilizationPercentage: 70
+  targetMemoryUtilizationPercentage: 80
+  # RPS-based scaling is intentionally absent — this service consumes SQS,
+  # not HTTP requests. Scale on queue depth via KEDA if deeper scaling control
+  # is required (future work).
+
+# ── Pod Disruption Budget ─────────────────────────────────────────────────────
+podDisruptionBudget:
+  enabled: true
+  minAvailable: 1
+
+# ── Network Policy ────────────────────────────────────────────────────────────
+networkPolicy:
+  enabled: false
+
+# ── Liveness / readiness probes ───────────────────────────────────────────────
+# The service exposes /healthz on METRICS_PORT for Kubernetes probes.
+livenessProbe:
+  httpGet:
+    path: /healthz
+    port: 9090
+  initialDelaySeconds: 10
+  periodSeconds: 15
+  failureThreshold: 3
+
+readinessProbe:
+  httpGet:
+    path: /healthz
+    port: 9090
+  initialDelaySeconds: 5
+  periodSeconds: 10
+  failureThreshold: 3
+
+# ── Node / affinity / tolerations ─────────────────────────────────────────────
+nodeSelector: {}
+tolerations: []
+affinity: {}
+
+# ── Environment variables (non-secret) ────────────────────────────────────────
+# These are rendered into the Deployment as env: [] entries directly.
+# Secret values (URLs, ARNs, credentials) are loaded via envFromSecret below.
+env:
+  # ── Application identity ──────────────────────────────────────────────────
+  APP_NAME: "notification-router"
+  # APP_ENV is overridden per environment (dev | staging | prod)
+  APP_ENV: "prod"
+  OBSERVABILITY_DOMAIN: "notifications"
+
+  # ── Observability ─────────────────────────────────────────────────────────
+  METRICS_PORT: "9090"
+  LOG_LEVEL: "info"
+  # OTel collector endpoint — empty disables tracing. Set in env overlays.
+  OTEL_EXPORTER_OTLP_ENDPOINT: ""
+  OTEL_TRACES_SAMPLER_RATIO: "0.1"
+
+  # ── Database (non-secret pool tuning) ────────────────────────────────────
+  # DATABASE_URL is secret — see envFromSecret.
+  PG_HOST: "pgbouncer.notification.svc.cluster.local"
+  PG_PORT: "5432"
+  PG_USER: "notification_router"
+  PG_DBNAME: "notification"
+  PG_SSLMODE: "require"
+  PG_BOUNCER_MODE: "true"
+  DB_MIN_CONNS: "0"
+  DB_MAX_CONNS: "10"
+  PG_STATEMENT_TIMEOUT: "5000"
+
+  # ── Migration guard — ALWAYS false in Kubernetes ─────────────────────────
+  # notification-common owns migrations; notification-api's Helm hook runs
+  # them before this service starts. Never set to true in cluster.
+  RUN_MIGRATIONS: "false"
+
+  # ── AWS ───────────────────────────────────────────────────────────────────
+  AWS_REGION: "us-east-1"
+  # AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY are injected via IRSA /
+  # EKS Pod Identity in production. Override in dev via envFromSecret.
+
+  # ── Glue Schema Registries ────────────────────────────────────────────────
+  # Two separate registries: one for inbound decode, one for outbound encode.
+  GLUE_REGISTRY_NOTIFICATION_EVENTS_NAME: "notification-events"
+  GLUE_REGISTRY_NOTIFICATION_DISPATCH_NAME: "notification-dispatch"
+
+  # ── SQS consumer tuning ───────────────────────────────────────────────────
+  SQS_MAX_RECEIVE_COUNT: "4"
+  SQS_DRAIN_TIMEOUT: "15s"
+  SQS_HANDLER_TIMEOUT: "30s"
+  SQS_QUEUE_DEPTH_INTERVAL: "60s"
+
+  # ── Outbox relay ──────────────────────────────────────────────────────────
+  # OUTBOX-1: Only this service runs the outbox runner.
+  OUTBOX_POLL_INTERVAL: "1s"
+  OUTBOX_BATCH_SIZE: "100"
+
+  # ── Notification collapse (COLLAPSE-1) ────────────────────────────────────
+  # Look-back window for collapsing duplicate UNREAD notifications.
+  COLLAPSE_WINDOW_SECONDS: "300"
+
+  # ── Cascade hold (HOLD-2) ─────────────────────────────────────────────────
+  # TTL for the Valkey cascade-hold marker key.
+  CASCADE_HOLD_TTL_SECONDS: "120"
+
+  # ── Outbound client timeouts ──────────────────────────────────────────────
+  IAM_ORG_MEMBERSHIP_TIMEOUT_MS: "3000"
+  USER_PROFILE_TIMEOUT_MS: "3000"
+  TENDER_TIMEOUT_MS: "3000"
+  BILLING_TIMEOUT_MS: "3000"
+
+# ── Secret management (two-mode — mirrors IAM services) ───────────────────────
+# See templates/secret.yaml for the full two-mode documentation.
+#
+# Mode 1 — existingSecret (production): set to the name of a pre-provisioned
+#   Secret (e.g. via External Secrets Operator syncing from OpenBao).  The
+#   chart creates no Secret resource and secretValues is ignored.
+# Mode 2 — secretValues (dev / CI only): omit existingSecret and pass values
+#   via --set 'secretValues.DATABASE_URL=...' or a Helm secrets plugin.
+#   WARNING: Helm release history is base64, not encrypted.
+#
+# The server Deployment reads every key in envFromSecret from this Secret.
+# The processed-events-prune CronJob reads only cronjobSecretKeys (DATABASE_URL).
+# No MIGRATION_DATABASE_URL lives here — migrations are owned by
+# notification-common / notification-api's Helm hook; RUN_MIGRATIONS is always
+# false in this chart.
+envFromSecret:
+  - DATABASE_URL
+  - VALKEY_URL
+  - AWS_ACCESS_KEY_ID
+  - AWS_SECRET_ACCESS_KEY
+  - SNS_NOTIFICATION_EVENTS_TOPIC_ARN
+  - SNS_NOTIFICATION_DISPATCH_TOPIC_ARN
+  - SQS_AUTH_NOTIFICATION_QUEUE_URL
+  - SQS_MEMBERSHIP_NOTIFICATION_QUEUE_URL
+  - SQS_TENANT_NOTIFICATION_QUEUE_URL
+  - SQS_USER_NOTIFICATION_QUEUE_URL
+  - SQS_DELEGATION_NOTIFICATION_QUEUE_URL
+  - SQS_WORKFLOW_NOTIFICATION_QUEUE_URL
+  - SQS_TENDER_NOTIFICATION_QUEUE_URL
+  - SQS_BILLING_NOTIFICATION_QUEUE_URL
+  - SQS_LLM_NOTIFICATION_QUEUE_URL
+  - IAM_ORG_M_BASE_URL
+  - IAM_USER_PROFILE_BASE_URL
+  - BILLING_BASE_URL
+  - TENDER_BASE_URL
+
+# The subset of envFromSecret the processed-events-prune CronJob receives.
+# The pruner only touches Postgres (via DATABASE_URL); it needs no SQS / SNS /
+# Valkey / downstream-service credentials.
+cronjobSecretKeys:
+  - DATABASE_URL
+
+# existingSecret — preferred for production. Set to the name of a
+# pre-existing Kubernetes Secret whose keys match envFromSecret, populated
+# out-of-band (External Secrets Operator against OpenBao is the recommended
+# path — see deploy/eso/externalsecret.yaml.example). When set, the chart
+# creates no Secret resource and secretValues is ignored.
+existingSecret: ""
+
+# rotationEpoch — used only when existingSecret is set. Bump to trigger a
+# rolling restart after an external secret is rotated:
+#   helm upgrade ... --set rotationEpoch=$(date +%s)
+rotationEpoch: "0"
+
+# Secret values — used ONLY when existingSecret is empty.
+# Pass via --set or a Helm secrets plugin (never commit real values).
+secretValues:
+  DATABASE_URL: ""
+  VALKEY_URL: ""
+  AWS_ACCESS_KEY_ID: ""
+  AWS_SECRET_ACCESS_KEY: ""
+  SNS_NOTIFICATION_EVENTS_TOPIC_ARN: ""
+  SNS_NOTIFICATION_DISPATCH_TOPIC_ARN: ""
+  SQS_AUTH_NOTIFICATION_QUEUE_URL: ""
+  SQS_MEMBERSHIP_NOTIFICATION_QUEUE_URL: ""
+  SQS_TENANT_NOTIFICATION_QUEUE_URL: ""
+  SQS_USER_NOTIFICATION_QUEUE_URL: ""
+  SQS_DELEGATION_NOTIFICATION_QUEUE_URL: ""
+  SQS_WORKFLOW_NOTIFICATION_QUEUE_URL: ""
+  SQS_TENDER_NOTIFICATION_QUEUE_URL: ""
+  SQS_BILLING_NOTIFICATION_QUEUE_URL: ""
+  SQS_LLM_NOTIFICATION_QUEUE_URL: ""
+  IAM_ORG_M_BASE_URL: ""
+  IAM_USER_PROFILE_BASE_URL: ""
+  BILLING_BASE_URL: ""
+  TENDER_BASE_URL: ""
+
+# ── CronJob: processed_events_prune ───────────────────────────────────────────
+# Prunes expired rows from the processed_events deduplication table daily.
+# This keeps the idempotency table from growing unbounded (DEDUP-1).
+# notification-jobs owns cascade-hold release timing; this CronJob owns only
+# the prune of processed_events owned by platform-events/v2.
+#
+# Runs the same image as the server Deployment, command overridden to
+# /router --job=processed-events-prune.
+cronjobs:
+  processedEventsPrune:
+    enabled: true
+    jobName: processed-events-prune
+    # Run daily at 03:00 UTC (low-traffic window)
+    schedule: "0 3 * * *"
+    concurrencyPolicy: Forbid
+    successfulJobsHistoryLimit: 3
+    failedJobsHistoryLimit: 1
+    # Must exceed the pruner's internal context deadline (RECONCILER_TIMEOUT)
+    # so Kubernetes never hard-kills the Job before the app can exit cleanly.
+    activeDeadlineSeconds: 360
+    resources:
+      requests:
+        cpu: "50m"
+        memory: "64Mi"
+      limits:
+        cpu: "200m"
+        memory: "128Mi"
+
+# ── Prometheus ServiceMonitor ─────────────────────────────────────────────────
+serviceMonitor:
+  enabled: true
+  interval: "30s"
+  scrapeTimeout: "10s"
+  path: "/metrics"
+  port: "metrics"
+  # Additional labels to match the cluster's Prometheus operator selector
+  additionalLabels:
+    release: prometheus
+
+# ── Volume mounts (read-only root FS requires writable tmp) ───────────────────
+# The container runs with readOnlyRootFilesystem: true. Any code that writes
+# temporary files must use /tmp. Mount an emptyDir here.
+extraVolumes:
+  - name: tmp
+    emptyDir: {}
+
+extraVolumeMounts:
+  - name: tmp
+    mountPath: /tmp
+
+# ── Deployment strategy ───────────────────────────────────────────────────────
+# RollingUpdate is safe because SQS consumers are stateless — the queue
+# provides at-least-once delivery and processed_events provides dedup (DEDUP-1).
+deploymentStrategy:
+  type: RollingUpdate
+  rollingUpdate:
+    maxSurge: 1
+    maxUnavailable: 0
+
+# ── Termination grace period ──────────────────────────────────────────────────
+# Must be longer than SQS_DRAIN_TIMEOUT (15s) + SQS_HANDLER_TIMEOUT (30s)
+# to allow in-flight messages to complete before SIGKILL.
+terminationGracePeriodSeconds: 60
+
+# ── Full name override ────────────────────────────────────────────────────────
+nameOverride: ""
+fullnameOverride: ""

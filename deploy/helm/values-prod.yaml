@@ -1,0 +1,22 @@
+# Production environment overrides for notification-router.
+env:
+  APP_ENV: "prod"
+  LOG_LEVEL: "info"
+  OTEL_TRACES_SAMPLER_RATIO: "0.1"
+  PG_BOUNCER_MODE: "true"
+
+autoscaling:
+  enabled: true
+  minReplicas: 2
+  maxReplicas: 8
+
+networkPolicy:
+  enabled: true
+
+resources:
+  requests:
+    cpu: "200m"
+    memory: "512Mi"
+  limits:
+    cpu: "1000m"
+    memory: "1Gi"

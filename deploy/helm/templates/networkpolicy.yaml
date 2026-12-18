@@ -1,0 +1,77 @@
+{{- if .Values.networkPolicy.enabled }}
+# notification-router is a pure SQS consumer with NO HTTP server and NO inbound
+# user traffic. The only ingress permitted is Prometheus metrics scraping from
+# the monitoring namespace on port 9090. All egress is explicitly whitelisted.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "notification-router.fullname" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "notification-router.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "notification-router.selectorLabels" . | nindent 6 }}
+  policyTypes:
+    - Ingress
+    - Egress
+
+  ingress:
+    # Allow Prometheus metrics scraping from the monitoring namespace only.
+    # There is intentionally NO gateway / HTTP ingress rule here — this service
+    # has no HTTP server and must never receive user traffic.
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: monitoring
+      ports:
+        - port: {{ .Values.service.metricsPort }}
+          protocol: TCP
+
+  egress:
+    # ── PostgreSQL direct + PgBouncer ─────────────────────────────────────────
+    # Port 5432: direct Postgres (dev / testcontainers).
+    # Port 6432: PgBouncer transaction-pooling endpoint (staging + prod).
+    - ports:
+        - port: 5432
+          protocol: TCP
+        - port: 6432
+          protocol: TCP
+
+    # ── Valkey (Redis-compatible) ─────────────────────────────────────────────
+    # Unread counter increments (notif:unread:<tenant>:<user>) and cascade-hold
+    # markers are stored in Valkey (HOLD-2). Port 6379 is the default Valkey
+    # / Redis port.
+    - ports:
+        - port: 6379
+          protocol: TCP
+
+    # ── AWS API endpoints (SNS / SQS / Glue Schema Registry) ─────────────────
+    # All AWS service calls leave the cluster over TLS on port 443. This covers
+    # the 8 intake SQS queues, the 2 outbound SNS topics, and the two Glue
+    # Schema Registry instances used for Avro encode / decode.
+    - ports:
+        - port: 443
+          protocol: TCP
+
+    # ── Internal peer services (IAM / UserProfile / Billing / Tender) ────────
+    # notification-router calls four internal REST services to resolve recipients
+    # and apply policy (IAM I-8, I-9, I-17, I-21; User Profile; Billing B-I2;
+    # Tender notification-context). All listen on port 8080 (service mesh plain
+    # text — mTLS is enforced by the sidecar).
+    - ports:
+        - port: 8080
+          protocol: TCP
+
+    # ── DNS resolution ────────────────────────────────────────────────────────
+    # Required for Kubernetes internal DNS (kube-dns / CoreDNS) so that service
+    # names (pgbouncer.notification.svc.cluster.local, etc.) resolve correctly.
+    # Both UDP and TCP are needed: UDP for standard queries, TCP for responses
+    # larger than 512 bytes (e.g. SRV records).
+    - ports:
+        - port: 53
+          protocol: UDP
+        - port: 53
+          protocol: TCP
+{{- end }}

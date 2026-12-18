@@ -1,0 +1,35 @@
+notification-router {{ .Chart.Version }} deployed.
+
+━━ REQUIRED ACTIONS ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+{{ if not .Values.existingSecret -}}
+⚠  Credentials are stored in Helm release history (base64, not encrypted).
+   Migrate to External Secrets Operator or AWS Secrets Manager CSI:
+     existingSecret: "notification-router-secrets"
+   Then remove secretValues from your values file.
+
+{{ end -}}
+{{ if not .Values.networkPolicy.enabled -}}
+⚠  networkPolicy.enabled is false. The /metrics endpoint is unauthenticated
+   and reachable by any pod in the cluster. Enable in production.
+
+{{ end -}}
+━━ VERIFY DEPLOYMENT ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  kubectl rollout status deployment/{{ include "notification-router.fullname" . }} -n {{ .Release.Namespace }}
+
+Metrics: (cluster-internal only) http://<pod-ip>:{{ .Values.service.metricsPort }}/metrics
+Readiness: http://<pod-ip>:{{ .Values.service.metricsPort }}/readyz
+
+━━ SQS CONSUMERS ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+Configure SQS queue URLs via secretValues or existingSecret:
+  SQS_AUTH_NOTIFICATION_QUEUE_URL
+  SQS_BILLING_NOTIFICATION_QUEUE_URL
+  SQS_DELEGATION_NOTIFICATION_QUEUE_URL
+  SQS_LLM_NOTIFICATION_QUEUE_URL
+  SQS_MEMBERSHIP_NOTIFICATION_QUEUE_URL
+  SQS_TENANT_NOTIFICATION_QUEUE_URL
+  SQS_TENDER_NOTIFICATION_QUEUE_URL
+  SQS_USER_NOTIFICATION_QUEUE_URL
+  SQS_WORKFLOW_NOTIFICATION_QUEUE_URL

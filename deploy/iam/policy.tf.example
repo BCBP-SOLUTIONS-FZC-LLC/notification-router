@@ -1,0 +1,86 @@
+# Example Terraform for the notification-router IRSA role.
+# Adapt to your module structure and variable names.
+
+data "aws_iam_policy_document" "notification_router" {
+  statement {
+    sid    = "PublishNotificationEvents"
+    effect = "Allow"
+    actions = [
+      "sns:Publish",
+      "sns:GetTopicAttributes",
+    ]
+    resources = [
+      aws_sns_topic.notification_events.arn,
+      aws_sns_topic.notification_dispatch.arn,
+    ]
+  }
+
+  statement {
+    sid    = "ConsumeIntakeQueues"
+    effect = "Allow"
+    actions = [
+      "sqs:ReceiveMessage",
+      "sqs:DeleteMessage",
+      "sqs:GetQueueAttributes",
+      "sqs:GetQueueUrl",
+      "sqs:ChangeMessageVisibility",
+      "sqs:SendMessage",
+    ]
+    resources = concat(
+      [for q in local.intake_queues : q.arn],
+      [for q in local.intake_queues : q.dlq_arn],
+    )
+  }
+
+  statement {
+    sid    = "GlueSchemaRegistryReadOnly"
+    effect = "Allow"
+    actions = [
+      "glue:GetRegistry",
+      "glue:GetSchema",
+      "glue:GetSchemaVersion",
+      "glue:GetSchemaByDefinition",
+      "glue:ListSchemas",
+      "glue:QuerySchemaVersionMetadata",
+    ]
+    resources = [
+      aws_glue_registry.notification_events.arn,
+      "${aws_glue_registry.notification_events.arn}/*",
+      aws_glue_registry.notification_dispatch.arn,
+      "${aws_glue_registry.notification_dispatch.arn}/*",
+    ]
+  }
+
+  statement {
+    sid    = "CloudWatchLogs"
+    effect = "Allow"
+    actions = [
+      "logs:CreateLogStream",
+      "logs:PutLogEvents",
+    ]
+    resources = ["arn:aws:logs:${var.aws_region}:${data.aws_caller_identity.current.account_id}:log-group:/aws/eks/*:*"]
+  }
+}
+
+resource "aws_iam_policy" "notification_router" {
+  name   = "notification-router"
+  policy = data.aws_iam_policy_document.notification_router.json
+}
+
+module "notification_router_irsa" {
+  source  = "terraform-aws-modules/iam/aws//modules/iam-role-for-service-accounts-eks"
+  version = "~> 5.0"
+
+  role_name = "notification-router"
+
+  oidc_providers = {
+    ex = {
+      provider_arn               = module.eks.oidc_provider_arn
+      namespace_service_accounts = ["notification:notification-router"]
+    }
+  }
+
+  role_policy_arns = {
+    policy = aws_iam_policy.notification_router.arn
+  }
+}

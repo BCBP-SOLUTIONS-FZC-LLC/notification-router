@@ -1,0 +1,85 @@
+# SLO recording rules for notification-router.
+# These define the error budget metrics consumed by dashboards and
+# PagerDuty SLO tracking.
+#
+# SLO targets:
+#   - Availability: 99.9% of consumer processing calls succeed
+#   - Processing latency: P95 < 5s end-to-end (message receipt → DB write)
+#   - DLQ rate: < 0.1% of messages dead-lettered
+#
+# Error budget burn rate alerts follow the Google SRE book's multi-window,
+# multi-burn-rate approach (1h + 5min windows at 14x burn; 6h + 30min at 6x).
+
+groups:
+  - name: notification_router_slo_recording
+    rules:
+      # ── Availability ───────────────────────────────────────────────────────────
+      # Count of successful message processing operations (platform_messages_processed_total)
+      # over the total (received). A message is a "success" if it was processed without
+      # error (not DLQ'd, not panicked).
+      - record: notification_router:slo:availability:rate5m
+        expr: |
+          sum(rate(platform_messages_processed_total{service="notification-router",status="success"}[5m]))
+          /
+          sum(rate(platform_messages_received_total{service="notification-router"}[5m]))
+
+      - record: notification_router:slo:availability:rate1h
+        expr: |
+          sum(rate(platform_messages_processed_total{service="notification-router",status="success"}[1h]))
+          /
+          sum(rate(platform_messages_received_total{service="notification-router"}[1h]))
+
+      # ── DLQ Rate ───────────────────────────────────────────────────────────────
+      - record: notification_router:slo:dlq_rate:rate5m
+        expr: |
+          sum(rate(platform_dlq_messages_total{service="notification-router",operation="consume"}[5m]))
+          /
+          sum(rate(platform_messages_received_total{service="notification-router"}[5m]))
+
+      - record: notification_router:slo:dlq_rate:rate1h
+        expr: |
+          sum(rate(platform_dlq_messages_total{service="notification-router",operation="consume"}[1h]))
+          /
+          sum(rate(platform_messages_received_total{service="notification-router"}[1h]))
+
+  - name: notification_router_slo_alerts
+    rules:
+      # ── Availability burn rate ─────────────────────────────────────────────────
+      - alert: NotificationRouterAvailabilityBurnRateCritical
+        expr: |
+          (
+            1 - notification_router:slo:availability:rate5m > 0.14
+          ) AND (
+            1 - notification_router:slo:availability:rate1h > 0.14
+          )
+        for: 2m
+        labels:
+          severity: page
+          team: notification
+          slo: availability
+        annotations:
+          summary: notification-router availability SLO burning too fast (critical)
+          description: >-
+            Availability error rate {{ "{{ $value | humanizePercentage }}" }} sustained at
+            14x burn rate. At this rate the monthly error budget will be exhausted in
+            ~1 hour. SLO target: 99.9%.
+          runbook: "notification-router/slo-availability-burn"
+
+      - alert: NotificationRouterAvailabilityBurnRateWarning
+        expr: |
+          (
+            1 - notification_router:slo:availability:rate5m > 0.06
+          ) AND (
+            1 - notification_router:slo:availability:rate1h > 0.06
+          )
+        for: 15m
+        labels:
+          severity: ticket
+          team: notification
+          slo: availability
+        annotations:
+          summary: notification-router availability SLO burning fast (warning)
+          description: >-
+            Availability error rate {{ "{{ $value | humanizePercentage }}" }} at 6x burn rate
+            for 15 minutes. SLO target: 99.9%.
+          runbook: "notification-router/slo-availability-burn"

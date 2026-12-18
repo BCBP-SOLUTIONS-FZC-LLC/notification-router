@@ -1,0 +1,17 @@
+# Dev environment overrides for notification-router.
+env:
+  APP_ENV: "dev"
+  LOG_LEVEL: "debug"
+  OTEL_TRACES_SAMPLER_RATIO: "1.0"
+  PG_BOUNCER_MODE: "false"
+
+replicaCount: 1
+
+autoscaling:
+  enabled: false
+
+podDisruptionBudget:
+  enabled: false
+
+networkPolicy:
+  enabled: false
