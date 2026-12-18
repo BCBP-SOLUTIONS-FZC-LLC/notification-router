@@ -2,72 +2,85 @@ package postgres
 
 import (
 	"context"
-	"errors"
+	"encoding/json"
+	"sync"
 	"time"
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/notification-router/internal/core/port"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-events/v2/pkg/events"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-events/v2/pkg/inbox"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/v2/pkg/pgcommon"
 )
 
-// InboxRepository implements port.Inbox and port.InboxPruner backed by the
-// processed_events table. All nine SQS consumers share one InboxRepository
-// (single "notification-router" consumer label in processed_events).
+// InboxRepository implements port.Inbox and port.InboxPruner backed by
+// platform-events/v2 pkg/inbox and the processed_events table.
 //
-// Process uses the pgcommon-managed tx already in context (from TxRunner)
-// so the idempotency claim and all notification/delivery writes commit in a
-// single atomic transaction (DEDUP-1, ATOMIC-1). It never opens a second
-// connection to the database for the claim.
+// ProcessOnce is the transaction owner: inbox.Store.Process opens a
+// pgcommon-managed transaction through the pool, inserts the idempotency
+// claim as the first write, and runs the caller's fn inside that transaction.
+// All repository calls and EventPublisher.EnqueueOrdered inside fn join the
+// transaction through port.TxFromContext, so the claim, the
+// notification/delivery inserts, and the outbox insert all commit atomically
+// (DEDUP-1, ATOMIC-1). No second connection is opened.
 //
-// Prune uses platform-events' inbox.NewStore for maintenance batching —
-// pruning is an administrative operation and does not need to share a
-// transaction.
+// All nine SQS queues share one InboxRepository using the single consumer
+// label "notification-router" (consistent with processed_events semantics:
+// dedup is per (event_id, consumer), not per queue).
+//
+// Prune is the only method that is NOT a transaction owner — it is a batch
+// maintenance operation that runs outside any event-processing transaction.
 type InboxRepository struct {
-	pool        *pgcommon.Pool
-	pruneStores map[string]*inbox.Store
+	pool   *pgcommon.Pool
+	events port.EventPublisher // injected into fn's ctx via port.WithEventPublisher
+	mu     sync.Mutex
+	stores map[string]*inbox.Store
 }
 
 var _ port.Inbox = (*InboxRepository)(nil)
 var _ port.InboxPruner = (*InboxRepository)(nil)
 
-// NewInboxRepository constructs an InboxRepository.
-func NewInboxRepository(pool *pgcommon.Pool) *InboxRepository {
-	return &InboxRepository{pool: pool, pruneStores: map[string]*inbox.Store{}}
+// NewInboxRepository constructs an InboxRepository. evtPub is bound into
+// fn's txCtx (via port.WithEventPublisher) exactly as TxRunner does, so
+// ProcessOnce callers can call port.EventPublisherFromContext(txCtx) to
+// enqueue outbox events atomically within the same transaction (ATOMIC-1).
+// Pass nil for evtPub during bootstrap paths where no outbox writes occur.
+func NewInboxRepository(pool *pgcommon.Pool, evtPub port.EventPublisher) *InboxRepository {
+	return &InboxRepository{pool: pool, events: evtPub, stores: make(map[string]*inbox.Store)}
 }
 
-// Process claims eventID for consumer as the first write in the caller's
-// RunInTx closure (DEDUP-1). Returns claimed=true on first delivery,
-// claimed=false when processed_events already contains the (event_id, consumer)
-// pair (SQS redelivery or concurrent duplicate).
+// ProcessOnce implements port.Inbox via platform-events' inbox.Store.Process.
+// On first delivery fn runs inside the inbox's transaction and duplicate=false
+// is returned. On redelivery fn is not called and duplicate=true is returned.
 //
-// Must be called with a context that carries a pgcommon-managed tx (i.e.
-// inside TxRunner.RunInTx). The claim INSERT uses the same connection and
-// transaction as all subsequent notification/delivery writes so a crash
-// between the claim and the commit does not leave a phantom "processed" record
-// that would suppress the next redelivery.
-func (r *InboxRepository) Process(ctx context.Context, eventID, consumer string) (bool, error) {
-	tx, ok := port.TxFromContext(ctx)
-	if !ok {
-		return false, errors.New("inbox.Process must be called inside a TxRunner.RunInTx closure (DEDUP-1)")
-	}
-	tag, err := tx.Exec(ctx, `
-		INSERT INTO processed_events (event_id, consumer, processed_at)
-		VALUES ($1, $2, now())
-		ON CONFLICT (event_id, consumer) DO NOTHING`,
-		eventID, consumer,
-	)
+// The callback pattern matches iam-org-membership's InboxRepository.ProcessOnce
+// exactly: inbox.Store.Process opens the transaction, the callback stores the
+// tx with port.WithTx and the publisher with port.WithEventPublisher so fn's
+// inner repository calls join the same connection.
+func (r *InboxRepository) ProcessOnce(ctx context.Context, consumer, eventID, eventType string, fn func(txCtx context.Context) error) (bool, error) {
+	store, err := r.getStore(consumer)
 	if err != nil {
 		return false, err
 	}
-	return tag.RowsAffected() == 1, nil
+	env := events.Envelope[json.RawMessage]{ID: eventID, Type: eventType}
+	ran := false
+	err = store.Process(ctx, env, func(ctx context.Context, tx pgcommon.Tx) error {
+		ran = true
+		txCtx := port.WithTx(ctx, tx)
+		if r.events != nil {
+			txCtx = port.WithEventPublisher(txCtx, r.events)
+		}
+		return fn(txCtx)
+	})
+	if err != nil {
+		return false, wrapConnErr(err)
+	}
+	return !ran, nil // !ran == duplicate: fn was not called because the event was already processed
 }
 
-// Prune removes processed_events rows for consumer that are older than
-// retention, in batches of batch rows. Uses platform-events' inbox.Store so
-// the deletion is handled by the library's own batch-loop implementation.
-// Returns the total rows deleted. Callers should loop until count is zero.
+// Prune removes processed_events rows older than retention for consumer, in
+// batches of batch rows, using platform-events' own batch-loop implementation.
 func (r *InboxRepository) Prune(ctx context.Context, consumer string, retention time.Duration, batch int) (int64, error) {
-	store, err := r.pruneStore(consumer)
+	store, err := r.getStore(consumer)
 	if err != nil {
 		return 0, err
 	}
@@ -75,29 +88,16 @@ func (r *InboxRepository) Prune(ctx context.Context, consumer string, retention 
 	return n, wrapConnErr(err)
 }
 
-func (r *InboxRepository) pruneStore(consumer string) (*inbox.Store, error) {
-	if s, ok := r.pruneStores[consumer]; ok {
+func (r *InboxRepository) getStore(consumer string) (*inbox.Store, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if s, ok := r.stores[consumer]; ok {
 		return s, nil
 	}
 	s, err := inbox.NewStore(r.pool, consumer)
 	if err != nil {
 		return nil, err
 	}
-	r.pruneStores[consumer] = s
+	r.stores[consumer] = s
 	return s, nil
 }
-
-// processed_events schema (owned by platform-events/v2, applied by
-// notification-common's migration hook):
-//
-//	CREATE TABLE processed_events (
-//	  event_id      text        NOT NULL,
-//	  consumer      text        NOT NULL,
-//	  processed_at  timestamptz NOT NULL DEFAULT now(),
-//	  PRIMARY KEY   (event_id, consumer)
-//	);
-//
-// The PRIMARY KEY on (event_id, consumer) is the DEDUP-1 enforcement
-// mechanism: two concurrent claims race to INSERT the same pair; the loser
-// blocks until the winner commits, then observes a conflict and returns
-// claimed=false (SQS message is acked without processing).

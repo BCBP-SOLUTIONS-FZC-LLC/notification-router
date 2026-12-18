@@ -310,7 +310,11 @@ func main() {
 	}()
 
 	// ── 9. Repositories + service ────────────────────────────────────────────
-	inboxRepo := pgadapter.NewInboxRepository(pool)
+	// NewInboxRepository takes outboxPublisher so inbox.ProcessOnce can inject
+	// it into fn's txCtx via port.WithEventPublisher — outbox inserts and all
+	// notification/delivery writes commit in the same inbox-owned transaction
+	// (ATOMIC-1). No second connection is needed.
+	inboxRepo := pgadapter.NewInboxRepository(pool, outboxPublisher)
 	notifRepo := pgadapter.NewNotificationRepository(pool)
 	delivRepo := pgadapter.NewDeliveryRepository(pool)
 	settingsRepo := pgadapter.NewSettingsRepository(pool)

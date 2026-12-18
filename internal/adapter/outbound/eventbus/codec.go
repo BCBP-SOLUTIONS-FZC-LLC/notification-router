@@ -8,30 +8,28 @@ import (
 	"encoding/json"
 )
 
-// Codec validates and/or encodes an event payload before it enters the
-// outbox or is published to SNS. The interface matches platform-events'
-// events.Codec so concrete implementations (ValidatingCodec, GlueCodec)
-// can be used interchangeably at different pipeline stages.
+// Codec is the outbox-enqueue-stage codec interface. It is intentionally
+// encode-only: the Publisher calls Encode for schema validation before
+// inserting into outbox_events; inbound decoding (Glue header stripping)
+// is handled by events.GlueDecodeCodec{} from platform-events directly.
+// Mirrors iam-org-membership's local eventbus.Codec.
 //
-// Encode returns (encodedBytes, schemaVersionID, error). At the outbox-
-// enqueue stage, a ValidatingCodec wrapping a NoopCodec returns the
-// original payload unchanged (schema-only validation). At the SNS-publish
-// stage, a GlueCodec prepends the 18-byte Glue wire-format header.
+// Encode returns (encodedBytes, schemaVersionID, error). A ValidatingCodec
+// wrapping a NoopCodec returns the payload unchanged (schema-only
+// validation). A GlueCodec prepends the 18-byte Glue wire-format header
+// (SNS-publish stage only — the outbox always stores plain JSON).
 type Codec interface {
 	Encode(ctx context.Context, schemaName string, payload json.RawMessage) ([]byte, string, error)
-	Decode(ctx context.Context, schemaID string, encoded []byte) (json.RawMessage, error)
 }
 
-// NoopCodec passes payloads through without modification. Used when
-// wrapping a ValidatingCodec at the outbox-enqueue stage so outbox_events
-// always stores plain, human-readable JSON.
+// NoopCodec passes payloads through without modification. The composition
+// root wires this as the inner codec of ValidatingCodec at the outbox-
+// enqueue stage so outbox_events always stores plain, human-readable JSON
+// regardless of the SNS-side Glue codec.
 type NoopCodec struct{}
 
 var _ Codec = NoopCodec{}
 
 func (NoopCodec) Encode(_ context.Context, _ string, payload json.RawMessage) ([]byte, string, error) {
 	return payload, "", nil
-}
-func (NoopCodec) Decode(_ context.Context, _ string, encoded []byte) (json.RawMessage, error) {
-	return encoded, nil
 }

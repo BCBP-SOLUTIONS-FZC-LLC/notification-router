@@ -83,11 +83,6 @@ func (c *ValidatingCodec) Encode(ctx context.Context, eventType string, payload 
 	return c.inner.Encode(ctx, eventType, payload)
 }
 
-// Decode delegates to the inner codec unchanged.
-func (c *ValidatingCodec) Decode(ctx context.Context, schemaID string, encoded []byte) (json.RawMessage, error) {
-	return c.inner.Decode(ctx, schemaID, encoded)
-}
-
 // Validate checks payload against the embedded schema for eventType. It
 // backs both Encode (produced events, before the outbox insert) and the
 // inbound SQS consumer's schema check (consumed events, before Handle).

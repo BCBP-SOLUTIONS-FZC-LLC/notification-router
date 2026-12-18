@@ -81,12 +81,17 @@ func New(cfg Config) *RouterService {
 //
 // Returns domain.ErrDedup when the event was already processed — callers
 // must ack without retrying. Any other error triggers SQS redelivery.
+//
+// inbox.ProcessOnce is the transaction owner: it opens a pgcommon-managed
+// transaction through the pool, inserts the idempotency claim as the first
+// write (DEDUP-1), and runs the fn inside that same transaction (ATOMIC-1).
+// All repository calls and EventPublisher.EnqueueOrdered inside fn join the
+// transaction through port.TxFromContext.
 func (s *RouterService) ProcessEvent(ctx context.Context, consumer string, env events.Envelope[json.RawMessage]) error {
-	// Resolve the tenant BEFORE RunInTx so requestctx.WithTenant can call
-	// pgcommon.WithGUCSet, which the pool's GUCProvider (pgcommon.GUCSetFromContext)
-	// reads at transaction checkout to issue SET LOCAL app.tenant_id = <id> (RLS-6).
-	// Without this, pgcommon.GUCSetFromContext finds no GUC value and the
-	// notifications / notification_deliveries RLS policy blocks all INSERTs.
+	// Resolve tenant and set the GUC context BEFORE inbox.ProcessOnce opens the
+	// transaction so pgcommon.GUCSetFromContext fires at pool checkout and issues
+	// SET LOCAL app.tenant_id = <id> (RLS-6). Without this the
+	// notifications/notification_deliveries RLS policy blocks all INSERTs.
 	tenantID, err := resolveTenantID(env)
 	if err != nil {
 		if s.log != nil {
@@ -96,17 +101,16 @@ func (s *RouterService) ProcessEvent(ctx context.Context, consumer string, env e
 	}
 	ctx = requestctx.WithTenant(ctx, tenantID)
 
-	return s.txRunner.RunInTx(ctx, func(txCtx context.Context) error {
-		// DEDUP-1: inbox claim is the first write in every consuming transaction.
-		claimed, err := s.inbox.Process(txCtx, env.ID, consumer)
-		if err != nil {
-			return fmt.Errorf("inbox claim: %w", err)
-		}
-		if !claimed {
-			return domain.ErrDedup
-		}
+	duplicate, err := s.inbox.ProcessOnce(ctx, consumer, env.ID, env.Type, func(txCtx context.Context) error {
 		return s.process(txCtx, tenantID, env)
 	})
+	if err != nil {
+		return err
+	}
+	if duplicate {
+		return domain.ErrDedup
+	}
+	return nil
 }
 
 // process runs the core pipeline after the dedup claim. tenantID is already

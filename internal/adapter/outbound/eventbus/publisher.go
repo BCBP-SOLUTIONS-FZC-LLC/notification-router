@@ -6,8 +6,6 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/notification-router/internal/core/domain"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/notification-router/internal/core/port"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-events/v2/pkg/events"
@@ -110,16 +108,4 @@ func (p *Publisher) enqueue(ctx context.Context, event domain.DomainEvent, order
 		return enqErr
 	}
 	return nil
-}
-
-// orderingLockSQL takes a transaction-scoped advisory lock on the ordering
-// key so two transactions enqueuing for the same key never interleave their
-// outbox inserts.
-const orderingLockSQL = `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`
-
-func enqueueOrdered(ctx context.Context, tx pgx.Tx, env events.Envelope[json.RawMessage], key string) error {
-	if _, err := tx.Exec(ctx, orderingLockSQL, "outbox-order:"+key); err != nil {
-		return fmt.Errorf("lock ordering key: %w", err)
-	}
-	return outbox.EnqueueOrdered(ctx, tx, env, key)
 }

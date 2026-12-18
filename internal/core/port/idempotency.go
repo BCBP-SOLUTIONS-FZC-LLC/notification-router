@@ -5,29 +5,36 @@ import (
 	"time"
 )
 
-// Inbox is the exactly-once consumer port backed by the processed_events table
-// (DEDUP-1). The concrete implementation wraps platform-events/v2 pkg/inbox
-// and is shared by all nine SQS consumers via a single InboxRepository
-// instance keyed on the consumer name "notification-router".
+// Inbox is the exactly-once consumer port backed by platform-events/v2
+// pkg/inbox and the processed_events table (DEDUP-1).
 //
-// The idempotency claim is the first write in every processing transaction:
-// two concurrent deliveries of the same SQS message race to INSERT the
-// (event_id, consumer) row; the loser blocks on the row lock and observes a
-// duplicate on retry, so the projection is never applied twice (DEDUP-1).
+// ProcessOnce is the transaction owner: it opens a pgcommon-managed
+// transaction through the pool, inserts the idempotency claim as the first
+// write, and runs fn inside that same transaction. All repository calls and
+// EventPublisher.EnqueueOrdered inside fn join the transaction through
+// port.TxFromContext, so the claim, the notification/delivery inserts, and
+// the outbox insert all commit atomically (DEDUP-1, ATOMIC-1).
+//
+// Two concurrent SQS deliveries of the same message race to INSERT the
+// (event_id, consumer) row; the loser blocks on the unique-index lock and,
+// once the winner commits, observes a conflict and returns duplicate=true —
+// fn is not called a second time.
+//
+// All nine intake queues share one InboxRepository instance keyed on the
+// consumer name "notification-router".
 type Inbox interface {
-	// Process attempts to claim the event for the given consumer. If the claim
-	// succeeds (first delivery), claimed is true and the event should be
-	// processed. If the event was already processed (duplicate SQS delivery),
-	// claimed is false and the caller must ack without processing.
+	// ProcessOnce claims eventID for consumer. On first delivery, fn is called
+	// inside the inbox's transaction and (false, nil) is returned. On a
+	// redelivery (processed_events already contains the pair), fn is not called
+	// and (true, nil) is returned. Any database error returns (false, err).
 	//
-	// The claim INSERT must be the first statement in the RunInTx closure so
-	// that a concurrent delivery blocks on the same row lock rather than
-	// passing a pre-check and proceeding in parallel (DEDUP-1).
+	// fn receives a txCtx that carries:
+	//   - the active pgx.Tx via port.TxFromContext (for repository helpers)
+	//   - the EventPublisher via port.EventPublisherFromContext (for outbox inserts)
 	//
-	// eventID must be the CloudEvents id field from the envelope (a UUID
-	// string). consumer identifies the logical consumer; "notification-router"
-	// is used for all nine intake queues in this service.
-	Process(ctx context.Context, eventID, consumer string) (claimed bool, err error)
+	// consumer is the queue label — "notification-router" for all nine queues.
+	// eventType is used by platform-events for per-type dedup metrics.
+	ProcessOnce(ctx context.Context, consumer, eventID, eventType string, fn func(txCtx context.Context) error) (duplicate bool, err error)
 }
 
 // InboxPruner deletes processed_events rows older than retention for a given
