@@ -1,5 +1,4 @@
-# Binaries and compiled output
-bin/
+# Binaries for programs and plugins
 *.exe
 *.exe~
 *.dll
@@ -10,51 +9,61 @@ bin/
 *.test
 
 # Code coverage profiles and other test artifacts
-.coverage/
-coverage.out
-coverage.html
-coverage.txt
-coverage.xml
+*.out
+coverage.*
 *.coverprofile
 profile.cov
 
-# Claude Code auto-generated files (not project config)
-.claude/scheduled_tasks.lock
-
-# Dependency directories
+# Dependency directories (remove the comment below to include it)
 # vendor/
 
 # Go workspace file
 go.work
 go.work.sum
 
-# Local environment (secrets — edit .env-example instead)
+# Environment files — never commit secrets
 .env
-.env.local
+.env.*
+.go_private_token
 
-# IDE and editor files
-.idea/
-.vscode/
-*.swp
-*.swo
-*~
+# Build outputs
+bin/
+.coverage/
+
+# Root-anchored: a bare `router` (no leading slash) also matches the
+# cmd/router/ *directory* at any depth, silently hiding real source files.
+# /router matches only a root-level `router` binary (e.g. from
+# `go build ./cmd/router` run without -o from the repo root).
+/router
+
+# macOS
 .DS_Store
 
-# Docker volumes and local data
+# Editor/IDE
+# .idea/
+.vscode/
+
+# Claude Code agent worktrees (temporary, not project code)
+.claude/worktrees/
+
+# Claude Code auto-generated lock files
+.claude/scheduled_tasks.lock
+
+# Temporary files from make targets and schema tooling
+.tmp-lld.md
+.tmp/
+
+# Local docker volumes
 postgres-data/
 valkey-data/
-
-# Build artifacts
-dist/
-tmp/
-
-# Profiling output
-cpu.prof
-mem.prof
-*.pprof
 
 # golangci-lint cache
 .golangci-cache/
 
 # Testcontainers temp files
 testcontainers-*.log
+
+# Profiling output
+cpu.prof
+mem.prof
+*.pprof
