@@ -1,0 +1,97 @@
+erDiagram
+    notifications {
+        uuid id PK "UUIDv5(sourceEventID,userID,typeCode) — IDEMP-1"
+        uuid tenant_id FK "RLS-scoped"
+        uuid user_id
+        text type_code
+        notif_urgency urgency
+        text collapse_key "empty = no collapse"
+        int collapse_count
+        text title
+        text deep_link
+        uuid source_event_id
+        timestamptz created_at PK "partition key (monthly)"
+        timestamptz read_at "null = unread"
+        timestamptz archived_at "null = active"
+    }
+
+    notification_deliveries {
+        uuid id PK "UUIDv5(notifID,channel,targetRef) — IDEMP-2"
+        uuid notification_id FK
+        timestamptz notification_created_at PK "partition key"
+        notif_channel channel "in_app|email|push|slack|teams"
+        text target_ref "device token hash / email / Slack ID"
+        bytea target_address_enc "KMS-encrypted; billing contact only"
+        delivery_status status "pending|held|sent|delivered|failed|suppressed|cancelled"
+        timestamptz hold_until "HOLD-1: cascade hold expiry"
+        recipient_kind recipient_kind "user|address"
+        bytea credential_link_hash "audit trail"
+    }
+
+    outbox_events {
+        uuid id PK
+        text event_type
+        text source "notification-router"
+        text tenant_id
+        jsonb payload "plain JSON (Glue encoding at publish time)"
+        text ordering_key "tenant_id/notification_id — OUTBOX-2"
+        timestamptz published_at
+        timestamptz created_at
+    }
+
+    outbox_dead_letters {
+        uuid id PK
+        uuid event_id
+        text reason
+        jsonb payload
+        timestamptz created_at
+    }
+
+    processed_events {
+        text event_id PK "CloudEvents id — DEDUP-1"
+        text consumer PK "queue name, e.g. auth-notification-q"
+        timestamptz processed_at
+    }
+
+    tenant_notification_settings {
+        uuid tenant_id PK
+        notif_channel[] enabled_channels
+        text[] suppressed_types
+        notif_urgency min_urgency
+        text status "active|suspended|trial_expired"
+    }
+
+    email_suppressions {
+        uuid id PK
+        text email UNIQUE
+        text reason
+        timestamptz created_at
+    }
+
+    push_devices {
+        uuid id PK
+        uuid tenant_id
+        uuid user_id
+        text device_token_hash
+        timestamptz revoked_at
+    }
+
+    chat_integrations {
+        uuid id PK
+        uuid tenant_id
+        text platform "slack|teams"
+        timestamptz revoked_at
+    }
+
+    chat_user_links {
+        uuid id PK
+        uuid tenant_id
+        uuid user_id
+        uuid integration_id FK
+        text channel_user_ref
+        timestamptz revoked_at
+    }
+
+    notifications ||--o{ notification_deliveries : "has"
+    outbox_events ||--o{ outbox_dead_letters : "dead-lettered to"
+    chat_integrations ||--o{ chat_user_links : "linked by"

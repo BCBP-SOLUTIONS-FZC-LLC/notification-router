@@ -1,0 +1,49 @@
+graph LR
+    %% Mirrors .go-arch-lint.yml component definitions
+
+    domain(["domain\ninternal/core/domain"])
+    port(["port\ninternal/core/port"])
+    service(["service\ninternal/core/service"])
+    requestctx(["requestctx\npkg/requestctx"])
+    observability(["observability\ninternal/adapter/outbound/metrics"])
+    httptransport(["httptransport\ninternal/adapter/outbound/httpx"])
+    adapters_inbound(["adapters_inbound\ninternal/adapter/inbound/consumer"])
+    inbound_pipeline(["inbound_pipeline\ninternal/adapter/inbound/sqspipeline"])
+    adapters_outbound(["adapters_outbound\ninternal/adapter/outbound/{postgres,valkey,eventbus,*client}"])
+    valkeytest(["valkeytest\ninternal/adapter/outbound/valkey/valkeytest"])
+    cmd(["cmd\ncmd/router"])
+
+    port --> domain
+    service --> domain
+    service --> port
+    service --> requestctx
+    service --> observability
+    requestctx -.->|vendor only| domain
+    adapters_inbound --> service
+    adapters_inbound --> port
+    adapters_inbound --> domain
+    adapters_inbound --> requestctx
+    adapters_inbound --> observability
+    inbound_pipeline --> adapters_inbound
+    inbound_pipeline --> port
+    inbound_pipeline --> domain
+    inbound_pipeline --> observability
+    adapters_outbound --> port
+    adapters_outbound --> domain
+    adapters_outbound --> observability
+    adapters_outbound --> httptransport
+    valkeytest --> adapters_outbound
+    cmd --> domain
+    cmd --> port
+    cmd --> service
+    cmd --> requestctx
+    cmd --> observability
+    cmd --> adapters_inbound
+    cmd --> inbound_pipeline
+    cmd --> adapters_outbound
+    cmd --> httptransport
+
+    style domain fill:#dbeafe,stroke:#2563eb
+    style port fill:#dbeafe,stroke:#2563eb
+    style service fill:#dbeafe,stroke:#2563eb
+    style cmd fill:#f5f5f5,stroke:#999
