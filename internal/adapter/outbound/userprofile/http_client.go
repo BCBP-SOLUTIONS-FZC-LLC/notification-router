@@ -138,7 +138,7 @@ func (c *HTTPClient) GetNotificationContext(ctx context.Context, userIDs []uuid.
 	contacts := make([]port.UserContact, 0, len(out.Users))
 	for _, u := range out.Users {
 		prefs := make(map[domain.Channel]bool, len(u.Preferences))
-		for ch, enabled := range u.Preferences { //nolint:mapsloop // key type conversion string→domain.Channel required; maps.Copy not applicable
+		for ch, enabled := range u.Preferences {
 			prefs[domain.Channel(ch)] = enabled
 		}
 		contacts = append(contacts, port.UserContact{

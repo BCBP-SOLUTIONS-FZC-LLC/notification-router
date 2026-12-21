@@ -6,6 +6,61 @@ This service has never been deployed to any environment — there is no released
 
 ## [Unreleased]
 
+### Added (2026-12-21 — production-readiness: pipeline completion, consumer routing, metrics, infrastructure)
+
+- **Service pipeline — 5 missing LLD §5.2 steps implemented** in `internal/core/service/router_service.go`:
+  - `resolveRecipients`: All 7 recipient selectors now implemented — `SelectorPayloadUserID` (direct), `SelectorPayloadRecipientIDs` (array from payload), `SelectorRoleRoster` (IAM I-21 role lookup with 60 s Valkey cache), `SelectorDeptRoster` (IAM I-21 dept lookup), `SelectorAllUsers` (IAM I-21 all-members), `SelectorBillingContact` (Billing B-I2), `SelectorTenderContext` (Tender notification-context). Helper functions added: `recipientFromSubject`, `recipientIDsFromPayload`, `deptIDFromPayload`, `tenderIDFromPayload`, `parseUUIDList`, `encodeUUIDList`.
+  - `loadContactsWithCache` (Step 5): User Profile batch call in chunks of ≤100 users with per-user 300 s Valkey cache at `notif:contact:<user_id>`; seeds stub contacts for users with no profile data.
+  - `applyUrgencyGate` (Step 7): drops event when `rule.Urgency < tenant.MinUrgency` (uses `TenantSettings.MinUrgency` from `settings_repository.go`).
+  - `applySelfActionSuppression` (Step 8): `actorIDFromEnv` extracts actor from envelope; external channel deliveries suppressed when `actor_id == recipient.user_id` and `!rule.Mandatory`. `selfAction` parameter added to `buildDeliveries`.
+  - `applyTenantGate` TENANT-GATE-1 fix: prefix corrected `"auth."` → `"security."` per HLD §5.4; `cancelled` tenant status now blocks `work.*` types; nil guard on IAM I-17 response.
+  - Cascade hold (HOLD-1): Valkey `CascadeHoldKey` checked before `buildDeliveries`; deliveries written as `status='held'` when marker active.
+  - `inbox:false` outbox suppression: now returns immediately after notification INSERT, correctly suppressing `NotificationCreated` outbox enqueue and all delivery rows.
+  - `CatalogRule.RecipientRole` field added to `internal/core/domain/catalog_rule.go` for role-roster selector.
+  - 65 `TypeCode*` inbound constants added to `internal/core/domain/event.go` across 8 families (security, access, account, tenant, work-workflow, work-llm, work-tender, billing/usage).
+  - `port.UserContact.TargetAddressEnc []byte` added to `internal/core/port/outbound_clients.go` for billing contact address recipients.
+
+- **Consumer routing — 20+ corrections** across 6 of 9 consumers:
+  - `auth_consumer.go`: `MFAReset` (self-service) added.
+  - `membership_consumer.go`: `DeptMembership*` → `DepartmentMembership*` (3 event names); `MFAReset` (admin reset) added.
+  - `tenant_consumer.go`: `TenantCreated`, `TrialExpired`, `TenantConverted`, `DirectPaidSignup`, `TenantSettingChanged` added.
+  - `user_consumer.go`: `UserProvisioned`, `UserDeleted`, `UserStatusChanged` added.
+  - `workflow_consumer.go`: `WorkflowTaskSLABreached` → `WorkflowTaskSlaBreached`; `WorkflowTaskFinished` → `WorkflowInstanceFinished`; `WorkflowTaskSlaWarning` added.
+  - `tender_consumer.go`: 10 event names corrected per LLD §5.3 (`TenderDeadlineMoved`, `TenderAddendumReceived`, `TenderSubmissionIssued`, `TenderSubmissionResponseReceived`, `TenderClarificationIssued`, `TenderGrantRequired`, `TenderStageTriggerMet`, `TenderStageStartFailed`, `TenderRevisionStarted`, `TenderRecommendationReady`, `TenderTenantExportReady`); `TenderAccessRevoked` removed (not in LLD).
+
+- **Metrics — 5 missing LLD §11.2 metrics added** to `internal/adapter/outbound/metrics/business.go`:
+  - `notifications_notification_router_recipient_unresolved_total {type_code, reason}`
+  - `notifications_notification_router_hold_created_total {type_code}`
+  - `notifications_notification_router_outbox_relay_published_total {event_type, topic}`
+  - `notifications_notification_router_outbox_relay_lag_seconds` (histogram)
+  - `notifications_notification_router_consumer_stall_total {queue}`
+  - Nil-safe helper functions: `IncRecipientUnresolved`, `IncHoldCreated`, `ObserveOutboxRelayLag`, `IncConsumerStall`, `IncOutboxRelayPublished`.
+
+- **4 HTTP client adapters created** in `internal/adapter/outbound/`:
+  - `iamorgm/http_client.go` — IAM I-8/I-17/I-21 (`GetTenantStatus`, `GetRoleRoster`, `GetDeptRoster`, `GetAllMembers`, `GetUserTenants`); cursor-paginated I-21; mesh headers `x-user-id: notification-system`.
+  - `userprofile/http_client.go` — POST batch notification-context (≤100 users); maps `map[string]bool` → `map[domain.Channel]bool`.
+  - `billing/http_client.go` — Billing B-I2 `GET /internal/tenants/:id/billing-contact`.
+  - `tender/http_client.go` — `GET /internal/notifications/context/:tender_id`. All four fail-open.
+
+- **`cmd/router/` split** (IAM iam-org-membership structure):
+  - `identity.go`: `resolveAppEnv`, `isDevLikeAppEnv`, `loggerEnv`.
+  - `wiring.go`: `buildTopicPublisher`, `buildTopicCodec`.
+  - `exporters.go`: `runNotificationExporters`, `tick` (two 5-min gauge goroutines per LLD §11.2).
+
+- **Infrastructure**:
+  - `/healthz` endpoint on `METRICS_PORT` checking `pool.Health()` + `cache.Health()`; `200 {"status":"ok"}` / `503 {"status":"degraded"}`.
+  - `deploy/helm/templates/deployment.yaml`: secretName bug fixed (`{{ .Values.envFromSecret.secretName }}` → `{{ include "notification-router.secretName" . }}`).
+  - `deploy/helm/values.yaml`: `terminationGracePeriodSeconds` 60→75; `PG_LOCK_TIMEOUT`, `PG_BOUNCER_MODE`, 5 `OUTBOX_*` vars, 9 `SQS_*_CONCURRENCY` vars, `NOTIFICATION_CHANNELS` added.
+  - `deploy/helm/values-prod.yaml`: `targetMemoryUtilizationPercentage: 75` added to HPA.
+  - `deploy/monitoring/app-alerts.yml`: `NotificationRouterOutboxLag` (p95 > 30 s) and `NotificationRouterRecipientUnresolved` (> 5% failure rate) alerts added.
+  - `.env-example`: All missing vars added (`PG_LOCK_TIMEOUT`, `PG_BOUNCER_MODE`, 9 `SQS_*_CONCURRENCY`, 5 `OUTBOX_*`, `NOTIFICATION_CHANNELS`).
+
+- **`scripts/` created** (were referenced in `docker-compose.yml` but missing):
+  - `scripts/init-db.sql`: Creates `notification_router` (NOSUPERUSER NOBYPASSRLS) and `notification_migrator` (BYPASSRLS) roles.
+  - `scripts/init-floci.sh`: Provisions 2 SNS topics, 9 intake queues + 9 DLQs (RedrivePolicy maxReceiveCount=5), 2 Glue registries, all 7 produced schemas.
+
+- **Lint/diagnostic fixes**: unused `consumerName` const removed; `actorIDFromEnv` wired via `selfAction`; `fc:=fc` forvar removed (Go 1.26); user-defined `min()` removed (built-in); `processOnce` unused `log` param renamed to `_`; `TestMin_*` tests removed.
+
 ### Added (2026-12-21 — test coverage 96.9%; wire tests; IAM test suite alignment)
 
 - **Wire tests** `test/integration/wire_test.go` — full 9-consumer wire tests exercising the complete `consumer.Handle → RouterService.ProcessEvent → InboxRepository.ProcessOnce → processed_events` pipeline against a real Postgres container. `TestWire_AllConsumers_UnknownEventType_AckedWithDedup` (table-driven, one sub-test per queue), `TestWire_SameEventID_DifferentConsumers_EachHasOwnDedup` (DEDUP-1 scope is per consumer+eventID), `TestWire_AuthConsumer_PasswordReset_AtomicWrites` (ATOMIC-1). Uses `require.Eventually` for DEDUP-1 assertion (matches iam-org-membership wire-test pattern).

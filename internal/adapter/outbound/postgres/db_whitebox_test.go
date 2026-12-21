@@ -111,7 +111,7 @@ func TestSystemPoolConfig_SetsCorrectFields(t *testing.T) {
 
 func TestSystemPoolConfig_SetsMinConnsToZeroWhenEnvNotSet(t *testing.T) {
 	// Ensure PG_MIN_CONNS is not set.
-	os.Unsetenv("PG_MIN_CONNS")
+	_ = os.Unsetenv("PG_MIN_CONNS")
 	dsn := "postgres://user:pass@localhost:5432/db"
 	cfg := SystemPoolConfig(dsn, nil)
 	assert.Equal(t, int32(0), cfg.MinConns, "MinConns must be 0 when PG_MIN_CONNS not set")

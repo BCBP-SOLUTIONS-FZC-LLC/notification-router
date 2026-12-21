@@ -148,6 +148,7 @@ channels:
         - MembershipRevoked
         - MFAReset
         - UserProvisioned
+        - TenantMembershipsPurged
     messages:
       DepartmentMembershipGranted:
         $ref: '#/components/messages/DepartmentMembershipGranted'
@@ -165,6 +166,8 @@ channels:
         $ref: '#/components/messages/MFAReset'
       UserProvisioned:
         $ref: '#/components/messages/UserProvisioned'
+      TenantMembershipsPurged:
+        $ref: '#/components/messages/TenantMembershipsPurged'
 
   tenant-notification-q:
     address: tenant-notification-q
@@ -174,7 +177,11 @@ channels:
       consumed for cache warm-up only (primes `notif:tenant:<id>` in Valkey)
       and writes no notification rows.  `TenantSuspended` and
       `TenantReactivated` are TENANT-GATE-1 exempt (always processed regardless
-      of tenant status).
+      of tenant status).  `TrialExpired` produces a `tenant.trial_expired`
+      notification to the tenant owner role.  `TenantConverted` and
+      `DirectPaidSignup` produce a `tenant.welcome_paid` notification.
+      `TenantSettingChanged` is a cache-eviction-only event — no notification
+      row is written.
     servers:
       - $ref: '#/servers/aws-sqs-production'
     bindings:
@@ -195,8 +202,12 @@ channels:
       event_type:
         - TenantCreated
         - TrialStarted
+        - TrialExpired
         - TenantSuspended
         - TenantReactivated
+        - TenantConverted
+        - DirectPaidSignup
+        - TenantSettingChanged
     messages:
       TenantCreated:
         $ref: '#/components/messages/TenantCreated'
@@ -206,6 +217,14 @@ channels:
         $ref: '#/components/messages/TenantSuspended'
       TenantReactivated:
         $ref: '#/components/messages/TenantReactivated'
+      TrialExpired:
+        $ref: '#/components/messages/TrialExpired'
+      TenantConverted:
+        $ref: '#/components/messages/TenantConverted'
+      DirectPaidSignup:
+        $ref: '#/components/messages/DirectPaidSignup'
+      TenantSettingChanged:
+        $ref: '#/components/messages/TenantSettingChanged'
 
   user-notification-q:
     address: user-notification-q
@@ -215,7 +234,12 @@ channels:
       produces a `user.email_changed` notification AND invalidates
       `notif:contact:<user_id>` and `notif:prefs:<user_id>` in Valkey
       post-commit.  `UserUpdated` with `email_changed=false` triggers cache
-      eviction only; no notification row is written.
+      eviction only; no notification row is written.  `UserProvisioned`
+      produces an `account.onboarding_complete` notification to the new user.
+      `UserDeleted` and `UserStatusChanged` are side-effect-only events — no
+      notification row is written; `UserDeleted` cancels delivery rows and
+      deactivates `push_devices`; `UserStatusChanged` cancels pending deliveries
+      when the new status is inactive or suspended.
     servers:
       - $ref: '#/servers/aws-sqs-production'
     bindings:
@@ -235,9 +259,18 @@ channels:
     x-filter-policy:
       event_type:
         - UserUpdated
+        - UserProvisioned
+        - UserDeleted
+        - UserStatusChanged
     messages:
       UserUpdated:
         $ref: '#/components/messages/UserUpdated'
+      UserProvisioned:
+        $ref: '#/components/messages/UserProvisioned'
+      UserDeleted:
+        $ref: '#/components/messages/UserDeleted'
+      UserStatusChanged:
+        $ref: '#/components/messages/UserStatusChanged'
 
   delegation-notification-q:
     address: delegation-notification-q
@@ -308,6 +341,7 @@ channels:
         - WorkflowTaskSlaWarning
         - WorkflowTaskSlaBreached
         - WorkflowInstanceFinished
+        - WorkflowTaskDeferred
     messages:
       WorkflowTaskCreated:
         $ref: '#/components/messages/WorkflowTaskCreated'
@@ -319,6 +353,8 @@ channels:
         $ref: '#/components/messages/WorkflowTaskSlaBreached'
       WorkflowInstanceFinished:
         $ref: '#/components/messages/WorkflowInstanceFinished'
+      WorkflowTaskDeferred:
+        $ref: '#/components/messages/WorkflowTaskDeferred'
 
   tender-notification-q:
     address: tender-notification-q
@@ -585,7 +621,8 @@ operations:
     description: >
       Consumes department/role grant and revoke events from
       `membership-notification-q`.  MembershipRevoked additionally sets the
-      cascade-hold Valkey key.
+      cascade-hold Valkey key.  TenantMembershipsPurged is side-effect-only —
+      no notification row written; uninstalls Slack/Teams integrations.
     messages:
       - $ref: '#/channels/membership-notification-q/messages/DepartmentMembershipGranted'
       - $ref: '#/channels/membership-notification-q/messages/DepartmentMembershipRevoked'
@@ -595,6 +632,7 @@ operations:
       - $ref: '#/channels/membership-notification-q/messages/MembershipRevoked'
       - $ref: '#/channels/membership-notification-q/messages/MFAReset'
       - $ref: '#/channels/membership-notification-q/messages/UserProvisioned'
+      - $ref: '#/channels/membership-notification-q/messages/TenantMembershipsPurged'
 
   receiveTenantEvents:
     action: receive
@@ -603,13 +641,19 @@ operations:
     title: Consume IAM tenant lifecycle events
     description: >
       TenantCreated is consumed for Valkey cache warm-up only (no rows
-      written).  Remaining events project to the notifications inbox with
-      TENANT-GATE-1 exemptions for TenantSuspended and TenantReactivated.
+      written).  TenantSuspended and TenantReactivated are TENANT-GATE-1
+      exempt.  TrialExpired produces a tenant.trial_expired notification.
+      TenantConverted and DirectPaidSignup produce tenant.welcome_paid.
+      TenantSettingChanged is cache-eviction-only (no notification row).
     messages:
       - $ref: '#/channels/tenant-notification-q/messages/TenantCreated'
       - $ref: '#/channels/tenant-notification-q/messages/TrialStarted'
       - $ref: '#/channels/tenant-notification-q/messages/TenantSuspended'
       - $ref: '#/channels/tenant-notification-q/messages/TenantReactivated'
+      - $ref: '#/channels/tenant-notification-q/messages/TrialExpired'
+      - $ref: '#/channels/tenant-notification-q/messages/TenantConverted'
+      - $ref: '#/channels/tenant-notification-q/messages/DirectPaidSignup'
+      - $ref: '#/channels/tenant-notification-q/messages/TenantSettingChanged'
 
   receiveUserEvents:
     action: receive
@@ -619,9 +663,14 @@ operations:
     description: >
       UserUpdated with email_changed=true produces a notification and
       invalidates the contact/prefs Valkey cache.  UserUpdated with
-      email_changed=false causes cache eviction only.
+      email_changed=false causes cache eviction only.  UserProvisioned
+      produces account.onboarding_complete.  UserDeleted and UserStatusChanged
+      are side-effect-only (delivery cleanup; no notification row written).
     messages:
       - $ref: '#/channels/user-notification-q/messages/UserUpdated'
+      - $ref: '#/channels/user-notification-q/messages/UserProvisioned'
+      - $ref: '#/channels/user-notification-q/messages/UserDeleted'
+      - $ref: '#/channels/user-notification-q/messages/UserStatusChanged'
 
   receiveDelegationEvents:
     action: receive
@@ -639,12 +688,16 @@ operations:
     channel:
       $ref: '#/channels/wf-workflow-notification-q'
     title: Consume workflow task events
+    description: >
+      WorkflowTaskDeferred sets a notif:dedup:defer marker in Valkey (7-day TTL,
+      DEDUP-2) but writes no notification row.
     messages:
       - $ref: '#/channels/wf-workflow-notification-q/messages/WorkflowTaskCreated'
       - $ref: '#/channels/wf-workflow-notification-q/messages/WorkflowTaskReassigned'
       - $ref: '#/channels/wf-workflow-notification-q/messages/WorkflowTaskSlaWarning'
       - $ref: '#/channels/wf-workflow-notification-q/messages/WorkflowTaskSlaBreached'
       - $ref: '#/channels/wf-workflow-notification-q/messages/WorkflowInstanceFinished'
+      - $ref: '#/channels/wf-workflow-notification-q/messages/WorkflowTaskDeferred'
 
   receiveTenderEvents:
     action: receive
@@ -3003,3 +3056,269 @@ components:
               user_id: {type: string, format: uuid}
               generation_id: {type: string, format: uuid}
               artefact_id: {type: string, format: uuid}
+
+    # ── Consumed messages — Tenant (new events) ───────────────────────────
+
+    TrialExpired:
+      name: TrialExpired
+      title: Trial Expired
+      summary: Tenant trial period has expired without conversion.
+      contentType: application/vnd.apache.avro+glue
+      x-glue-registry: iam-tenant-events
+      x-notification-type-code: tenant.trial_expired
+      x-recipient-strategy: tenant-owner-role
+      x-channels:
+        - inbox
+        - email
+      x-lifecycle:
+        status: active
+        since: 0.1.0
+        deprecatedAt: null
+        removedAt: null
+      x-version-governance:
+        schemaEvolutionStrategy: Avro schema evolution (BACKWARD_TRANSITIVE)
+        registryCompatibilityMode: BACKWARD_TRANSITIVE
+        owner: iam-tenant
+      payload:
+        allOf:
+          - $ref: '#/components/schemas/CloudEventEnvelope'
+          - type: object
+            properties:
+              expired_at:
+                type: string
+                format: date-time
+
+    TenantConverted:
+      name: TenantConverted
+      title: Tenant Converted to Paid
+      summary: Trial tenant has converted to a paid subscription.
+      contentType: application/vnd.apache.avro+glue
+      x-glue-registry: iam-tenant-events
+      x-notification-type-code: tenant.welcome_paid
+      x-recipient-strategy: tenant-owner-role
+      x-channels:
+        - inbox
+        - email
+      x-lifecycle:
+        status: active
+        since: 0.1.0
+        deprecatedAt: null
+        removedAt: null
+      x-version-governance:
+        schemaEvolutionStrategy: Avro schema evolution (BACKWARD_TRANSITIVE)
+        registryCompatibilityMode: BACKWARD_TRANSITIVE
+        owner: iam-tenant
+      payload:
+        allOf:
+          - $ref: '#/components/schemas/CloudEventEnvelope'
+          - type: object
+            properties:
+              plan:
+                type: string
+
+    DirectPaidSignup:
+      name: DirectPaidSignup
+      title: Direct Paid Signup
+      summary: New tenant created directly on a paid plan (no trial).
+      contentType: application/vnd.apache.avro+glue
+      x-glue-registry: iam-tenant-events
+      x-notification-type-code: tenant.welcome_paid
+      x-recipient-strategy: tenant-owner-role
+      x-channels:
+        - inbox
+        - email
+      x-lifecycle:
+        status: active
+        since: 0.1.0
+        deprecatedAt: null
+        removedAt: null
+      x-version-governance:
+        schemaEvolutionStrategy: Avro schema evolution (BACKWARD_TRANSITIVE)
+        registryCompatibilityMode: BACKWARD_TRANSITIVE
+        owner: iam-tenant
+      payload:
+        allOf:
+          - $ref: '#/components/schemas/CloudEventEnvelope'
+          - type: object
+            properties:
+              plan:
+                type: string
+
+    TenantSettingChanged:
+      name: TenantSettingChanged
+      title: Tenant Setting Changed
+      summary: >
+        A tenant-level setting changed (e.g. residency_mode).  Cache eviction
+        only — no notification row written.
+      contentType: application/vnd.apache.avro+glue
+      x-glue-registry: iam-tenant-events
+      x-notification-type-code: null
+      x-special: cache-eviction-only
+      x-lifecycle:
+        status: active
+        since: 0.1.0
+        deprecatedAt: null
+        removedAt: null
+      x-version-governance:
+        schemaEvolutionStrategy: Avro schema evolution (BACKWARD_TRANSITIVE)
+        registryCompatibilityMode: BACKWARD_TRANSITIVE
+        owner: iam-tenant
+      payload:
+        allOf:
+          - $ref: '#/components/schemas/CloudEventEnvelope'
+          - type: object
+            required:
+              - setting
+            properties:
+              setting:
+                type: string
+                description: The name of the changed setting (e.g. residency_mode, logo_key).
+              old_value:
+                type: string
+              new_value:
+                type: string
+
+    # ── Consumed messages — User (new events) ────────────────────────────
+
+    UserDeleted:
+      name: UserDeleted
+      title: User Deleted
+      summary: >
+        User account permanently deleted.  No notification written; delivery
+        rows cancelled and push_devices deactivated.
+      contentType: application/vnd.apache.avro+glue
+      x-glue-registry: iam-user-events
+      x-notification-type-code: null
+      x-special: side-effect-only
+      x-lifecycle:
+        status: active
+        since: 0.1.0
+        deprecatedAt: null
+        removedAt: null
+      x-version-governance:
+        schemaEvolutionStrategy: Avro schema evolution (BACKWARD_TRANSITIVE)
+        registryCompatibilityMode: BACKWARD_TRANSITIVE
+        owner: iam-user
+      payload:
+        allOf:
+          - $ref: '#/components/schemas/CloudEventEnvelope'
+          - type: object
+            required:
+              - user_id
+            properties:
+              user_id:
+                type: string
+                format: uuid
+
+    UserStatusChanged:
+      name: UserStatusChanged
+      title: User Status Changed
+      summary: >
+        User account status changed (e.g. inactive/suspended).  No notification
+        written; pending deliveries cancelled when new status is inactive or
+        suspended.
+      contentType: application/vnd.apache.avro+glue
+      x-glue-registry: iam-user-events
+      x-notification-type-code: null
+      x-special: side-effect-only
+      x-lifecycle:
+        status: active
+        since: 0.1.0
+        deprecatedAt: null
+        removedAt: null
+      x-version-governance:
+        schemaEvolutionStrategy: Avro schema evolution (BACKWARD_TRANSITIVE)
+        registryCompatibilityMode: BACKWARD_TRANSITIVE
+        owner: iam-user
+      payload:
+        allOf:
+          - $ref: '#/components/schemas/CloudEventEnvelope'
+          - type: object
+            required:
+              - user_id
+              - status
+            properties:
+              user_id:
+                type: string
+                format: uuid
+              status:
+                type: string
+                enum: [active, inactive, suspended, deleted]
+
+    # ── Consumed messages — Membership (new events) ──────────────────────
+
+    TenantMembershipsPurged:
+      name: TenantMembershipsPurged
+      title: Tenant Memberships Purged
+      summary: >
+        All memberships for a tenant have been purged (GDPR/offboarding).  No
+        notification written; Slack/Teams integrations uninstalled.
+      contentType: application/vnd.apache.avro+glue
+      x-glue-registry: iam-membership-events
+      x-notification-type-code: null
+      x-special: side-effect-only
+      x-lifecycle:
+        status: active
+        since: 0.1.0
+        deprecatedAt: null
+        removedAt: null
+      x-version-governance:
+        schemaEvolutionStrategy: Avro schema evolution (BACKWARD_TRANSITIVE)
+        registryCompatibilityMode: BACKWARD_TRANSITIVE
+        owner: iam-org-membership
+      payload:
+        allOf:
+          - $ref: '#/components/schemas/CloudEventEnvelope'
+          - type: object
+            required:
+              - actor_id
+            properties:
+              actor_id:
+                type: string
+                format: uuid
+
+    # ── Consumed messages — Workflow (new events) ────────────────────────
+
+    WorkflowTaskDeferred:
+      name: WorkflowTaskDeferred
+      title: Workflow Task Deferred
+      summary: >
+        A workflow task has been deferred.  Sets `notif:dedup:defer` marker
+        (7-day TTL, DEDUP-2).  No notification row written.
+      contentType: application/vnd.apache.avro+glue
+      x-glue-registry: wf-workflow-events
+      x-notification-type-code: null
+      x-special: dedup-marker-only
+      x-dedup-marker: "notif:dedup:defer:<task_id>"
+      x-dedup-marker-ttl: 7d
+      x-lifecycle:
+        status: active
+        since: 0.1.0
+        deprecatedAt: null
+        removedAt: null
+      x-version-governance:
+        schemaEvolutionStrategy: Avro schema evolution (BACKWARD_TRANSITIVE)
+        registryCompatibilityMode: BACKWARD_TRANSITIVE
+        owner: wf-workflow
+      payload:
+        allOf:
+          - $ref: '#/components/schemas/CloudEventEnvelope'
+          - type: object
+            required:
+              - task_id
+              - assignee_user_ids
+            properties:
+              task_id:
+                type: string
+                format: uuid
+              assignee_user_ids:
+                type: array
+                items:
+                  type: string
+                  format: uuid
+              workflow_instance_id:
+                type: string
+                format: uuid
+              department_id:
+                type: string
+                format: uuid

@@ -8,7 +8,6 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/require"
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/notification-router/internal/core/domain"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/notification-router/internal/core/port"
@@ -45,9 +44,9 @@ func TestBuildDeliveries_TargetResolveError_WithLogger(t *testing.T) {
 	n := &domain.Notification{ID: uuid.New(), CreatedAt: time.Now()}
 	r := port.UserContact{UserID: uuid.New(), Status: "active"}
 
-	deliveries, err := svc.buildDeliveries(context.Background(), uuid.New(), r, rule, n, settings, false, false)
+	deliveries := svc.buildDeliveries(context.Background(), uuid.New(), r, rule, n, settings, false, false)
 
-	require.NoError(t, err, "target resolution error must be non-fatal (skips channel)")
+	// buildDeliveries does not return an error; target resolution errors are logged and swallowed.
 	assert.Empty(t, deliveries, "failed channel must produce no delivery row")
 	assert.True(t, log.warnCalled, "Warn must be logged when target resolution fails")
 }

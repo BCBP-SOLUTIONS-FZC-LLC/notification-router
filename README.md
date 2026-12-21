@@ -48,9 +48,13 @@ Clean Architecture — dependencies point inward; outer layers never import inne
 ```
 notification-router/
 ├── cmd/
-│   └── router/                        # Composition root: pool + GUC wiring, 9 SQS consumers,
-│                                      # outbox runner, metrics mux, graceful shutdown.
-│                                      # Single binary (no cmd/reconciler, no cmd/migrate).
+│   └── router/
+│       ├── main.go                    # Composition root: pool + GUC wiring, 9 SQS consumers,
+│       │                              #   outbox runner, metrics mux + /healthz, graceful shutdown.
+│       │                              #   Single binary (no cmd/reconciler, no cmd/migrate).
+│       ├── wiring.go                  # buildTopicPublisher, buildTopicCodec — extracted helpers
+│       ├── identity.go                # resolveAppEnv, loggerEnv — single env resolution source
+│       └── exporters.go               # runNotificationExporters (5-min ticker goroutines, §11.2)
 ├── internal/
 │   ├── core/
 │   │   ├── domain/                    # Entities, value objects, DomainError catalogue
@@ -74,6 +78,15 @@ notification-router/
 │           ├── eventbus/              # RoutingPublisher + ValidatingCodec + Publisher
 │           │                          # schemas/*.json embedded via //go:embed
 │           ├── httpx/                 # Shared otelhttp-instrumented http.Client factory
+│           ├── iamorgm/              # IAM I-8/I-17/I-21 HTTP client (port.IAMOrgMClient)
+│           │                          #   GetTenantStatus, GetRoleRoster, GetDeptRoster,
+│           │                          #   GetAllMembers, GetUserTenants; cursor-paginated I-21
+│           ├── userprofile/           # User Profile batch contact/prefs (port.UserProfileClient)
+│           │                          #   POST /internal/users/notification-context (≤100 users)
+│           ├── billing/               # Billing B-I2 contact (port.BillingClient)
+│           │                          #   GET /internal/tenants/:id/billing-contact
+│           ├── tender/                # Tender notification-context (port.TenderClient)
+│           │                          #   GET /internal/notifications/context/:tender_id
 │           └── metrics/               # Tier-3 notifications_notification_router_* counters
 ├── pkg/requestctx/                    # WithTenant → pgcommon.WithGUCSet (RLS-6 binding)
 ├── api/
@@ -477,9 +490,10 @@ This service has no HTTP server; liveness/readiness are probed at the **metrics 
 
 | Probe | Implementation | Checks |
 |---|---|---|
-| Metrics TCP probe | `wget -qO- http://localhost:9090/metrics | head -1` | Verifies the binary is alive and the metrics mux is responding |
+| `/healthz` | `200 {"status":"ok"}` / `503 {"status":"degraded"}` | Liveness: checks `pool.Health()` (Postgres) + `cache.Health()` (Valkey). Valkey failure reports `"degraded"` but does not return 503; Postgres failure does. |
+| `/metrics` | Prometheus scrape endpoint | `gincommon.MetricsHandler()` — exposes all Tier-1/3 metrics. |
 
-In Kubernetes, the Deployment's `startupProbe` and `livenessProbe` both probe port 9090. There is no `/healthz` or `/readyz` HTTP endpoint — use Prometheus alerts (`NotificationRouterConsumerStopped`) for deeper health signalling.
+Both endpoints are served on `METRICS_PORT` (default 9090). Kubernetes `startupProbe` / `livenessProbe` target `/healthz`; `readinessProbe` also targets `/healthz`. Valkey outage keeps the pod in rotation (reported as `"valkey":"degraded"`).
 
 ---
 
@@ -491,10 +505,10 @@ All 4 outbound HTTP dependencies fail open — an upstream outage degrades notif
 
 | Operation | Dependency | Adapter package | Posture | On failure |
 |---|---|---|---|---|
-| Recipient resolution (role/dept expansion) | IAM Org/M (I-9, I-17, I-21) | `outbound/httpx/` | fail-open | Degraded recipients; event still written |
-| Contact/prefs resolution (email/push channel) | User Profile (batch endpoint) | `outbound/httpx/` | fail-open | Delivery row omitted for that channel |
-| Billing contact resolution (billing event types) | Billing (B-I2) | `outbound/httpx/` | fail-open | Billing contact delivery skipped |
-| Tender notification context | Tender (notification-context) | `outbound/httpx/` | fail-open | Context fields empty; notification written with partial payload |
+| Recipient resolution (role/dept expansion) | IAM Org/M (I-9, I-17, I-21) | `outbound/iamorgm/` | fail-open | Degraded recipients; event still written |
+| Contact/prefs resolution (email/push channel) | User Profile (batch endpoint) | `outbound/userprofile/` | fail-open | Delivery row omitted for that channel |
+| Billing contact resolution (billing event types) | Billing (B-I2) | `outbound/billing/` | fail-open | Billing contact delivery skipped |
+| Tender notification context | Tender (notification-context) | `outbound/tender/` | fail-open | Context fields empty; notification written with partial payload |
 | Schema prefetch at startup | Glue Schema Registry (GlueCodec) | `eventbus/glue_codec.go` | **fail-closed** | Binary exits on startup if any produced schema is not `AVAILABLE` |
 
 ### 2. Inbound callers (other services → this service)
@@ -503,15 +517,15 @@ This service has no HTTP server. The only "inbound" surface is the 9 SQS intake 
 
 | Queue | Producer | Key event types |
 |---|---|---|
-| `auth-notification-q` | IAM Auth | `PasswordReset`, `MFAEnrolled`, `AccountLockedOut` |
-| `membership-notification-q` | IAM Org/M | `DeptMembership*`, `TenantRole*`, `MembershipRevoked`, `UserProvisioned` |
-| `tenant-notification-q` | Realm Provisioner | `TrialStarted`, `TenantSuspended`, `TenantReactivated` |
-| `user-notification-q` | User Profile | `UserUpdated` (email changed) |
-| `delegation-notification-q` | Delegation | `DelegationStarted/Ended/ReviewRequested/EscalationRequested` |
-| `wf-workflow-notification-q` | Workflow | `WorkflowTask*` (created/reassigned/sla/finished) |
-| `tender-notification-q` | Tender | `TenderReceived/Won/Lost/Deadline*/Addendum/Access/Decision/Submission` |
-| `billing-notification-q` | Billing | `TenantPaymentPastDue/SubscriptionCancelled/Reactivated/PlanChanged/SeatsChanged/Quota*` |
-| `llm-notification-q` | LLM | `OutlineReady/GenerationCompleted/Failed/Suspended/ArtefactRegenerated` |
+| `auth-notification-q` | IAM Auth | `PasswordReset`, `MFAEnrolled`, `MFAReset`, `AccountLockedOut` |
+| `membership-notification-q` | IAM Org/M | `DepartmentMembership*`, `TenantRole*`, `MembershipRevoked`, `MFAReset` (admin), `UserProvisioned`, `TenantMembershipsPurged` |
+| `tenant-notification-q` | Realm Provisioner | `TenantCreated` (cache-warm), `TrialStarted`, `TrialExpired`, `TenantSuspended`, `TenantReactivated`, `TenantConverted`, `DirectPaidSignup`, `TenantSettingChanged` |
+| `user-notification-q` | User Profile | `UserUpdated`, `UserProvisioned`, `UserDeleted`, `UserStatusChanged` |
+| `delegation-notification-q` | Delegation | `DelegationStarted`, `DelegationEnded`, `DelegationReviewRequested`, `DelegationEscalationRequested` |
+| `wf-workflow-notification-q` | Workflow | `WorkflowTaskCreated/Reassigned/SlaWarning/SlaBreached/Deferred`, `WorkflowInstanceFinished` |
+| `tender-notification-q` | Tender | 18 event types: `TenderReceived/Won/Lost/DeadlineApproaching/DeadlineMoved/AddendumReceived/AccessGranted/DecisionRecorded/SubmissionIssued/SubmissionResponseReceived/ClarificationIssued/ClarificationAnswered/RevisionStarted/GrantRequired/StageStartFailed/StageTriggerMet/RecommendationReady/TenantExportReady` |
+| `billing-notification-q` | Billing + Usage | `TenantPaymentPastDue/SubscriptionCancelled/Reactivated/PlanChanged/SeatsChanged`, `TenantQuotaWarning/Exceeded/Restored` |
+| `llm-notification-q` | LLM | `OutlineReady`, `GenerationCompleted`, `GenerationFailed`, `GenerationSuspended`, `ArtefactRegenerated` |
 
 ### 3. Async event dependencies (this service → other services)
 

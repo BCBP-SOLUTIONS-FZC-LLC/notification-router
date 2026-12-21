@@ -28,7 +28,7 @@ func TestNewTransport_NilBase_UsesDefaultTransport(t *testing.T) {
 func TestNewTransport_NilBase_ReturnsRoundTripper(t *testing.T) {
 	t.Parallel()
 
-	var rt http.RoundTripper = httpx.NewTransport(nil)
+	rt := httpx.NewTransport(nil)
 
 	// Compile-time assertion: http.RoundTripper is satisfied. Runtime: non-nil.
 	assert.NotNil(t, rt)

@@ -87,6 +87,59 @@ sqspipeline.Handler
 
 ---
 
+## Full 11-step processing pipeline (LLD §5.2)
+
+Steps 1–3 (ValidateSchema → DeduplicateInbox → LookupCatalogRule) are handled by sqspipeline and the inbox claim — documented separately.
+
+Steps 4–11 run inside `RouterService.process()` and `writeRecipient()`:
+
+**Step 4 — ResolveRecipients**
+
+| Selector | IAM/external call | Valkey cache |
+|---|---|---|
+| `SelectorPayloadUserID` | none | none |
+| `SelectorPayloadRecipientIDs` | none | none |
+| `SelectorRoleRoster` | I-21 `GET /members?role=<role>` | `notif:roster:<id>:<role>` (60 s) |
+| `SelectorDeptRoster` | I-21 `GET /members?dept_id=<id>` | `notif:roster:<id>:dept:<id>` (60 s) |
+| `SelectorAllUsers` | I-21 `GET /members` | `notif:roster:<id>:all` (60 s) |
+| `SelectorBillingContact` | B-I2 `GET /billing-contact` | — (not cached, encrypted bytes) |
+| `SelectorTenderContext` | Tender `GET /notifications/context/:id` | — (per-tender, no cache) |
+
+**Step 5 — LoadContactsWithCache**
+
+Calls User Profile `POST /internal/users/notification-context` (batch ≤100). Caches at `notif:contact:<user_id>` (300 s). Falls back to stub contact (inbox-only) on miss/error.
+
+**Step 6 — ApplyTenantPolicy (TENANT-GATE-1)**
+
+Reads `notif:tenant:<id>` cache (300 s) → IAM I-17 on miss. `suspended`/`trial_expired`: allow `billing.*`, `tenant.*`, `security.*` only. `cancelled`: additionally block `work.*`. Fail-open if IAM unavailable.
+
+**Step 7 — ApplyUrgencyGate**
+
+Drops event when `rule.Urgency < TenantSettings.MinUrgency`. Normal urgency always passes.
+
+**Step 8 — ApplySelfActionSuppression**
+
+If `actorIDFromEnv(env) == recipient.user_id` and `!rule.Mandatory`: suppress external channel deliveries. Inbox row still written.
+
+**Step 9 — ApplyCollapse (COLLAPSE-1)**
+
+`NotificationRepository.FindForCollapse SELECT … FOR UPDATE` within `COLLAPSE_WINDOW` (default 300 s). InsertOrCollapse: on hit, `UPDATE collapse_count++`; on miss, `INSERT`.
+
+**Step 10 — WriteTx (ATOMIC-1)**
+
+One `RunInTx` for the entire event. Per recipient:
+- a. `INSERT notifications ON CONFLICT DO NOTHING` (IDEMP-1)
+- b. Check cascade hold (HOLD-1): read `notif:cascade:<tenant>:<user>` via `port.CascadeHoldKey`; held deliveries → `status='held'`
+- c. `INSERT notification_deliveries` per channel `ON CONFLICT DO NOTHING` (IDEMP-2)
+- d. `EnqueueOrdered(NotificationCreated, tenant_id/notification_id)` — skipped for `inbox:false` types
+- e. `EnqueueOrdered(<Channel>DeliveryRequested)` for each non-held external delivery
+
+**Step 11 — IncrUnread (post-commit)**
+
+`cache.Incr(notif:unread:<tenant>:<user>)`. Fail-open.
+
+---
+
 ## 8.2 Cascade hold flow (MembershipRevoked)
 
 Triggered when `membership_consumer.go` handles `MembershipRevoked` from `membership-notification-q`.
@@ -107,7 +160,7 @@ Triggered when `membership_consumer.go` handles `MembershipRevoked` from `member
       └─ outbox.EnqueueOrdered(NotificationCreated + EmailDeliveryRequested + ...)
 
 4. Subsequent events for user_id within CASCADE_HOLD_TTL window:
-   └─ HoldService.ShouldHold → true (Valkey key still present)
+   └─ HoldService.ShouldHold → true (Valkey key `port.CascadeHoldKey(tenant_id, user_id)` still present)
    └─ WriteTx writes channel deliveries as status='held', hold_until=now()+CASCADE_HOLD_TTL
    └─ NO dispatch outbox rows for held deliveries (HOLD-1)
 

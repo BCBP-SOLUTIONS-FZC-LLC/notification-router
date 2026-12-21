@@ -57,6 +57,7 @@ func (c *captureOutbox) EnqueueOrdered(_ context.Context, evt domain.DomainEvent
 	return nil
 }
 
+//nolint:unused // helper available for future inbox assertions
 func (c *captureOutbox) count() int {
 	c.mu.Lock()
 	defer c.mu.Unlock()

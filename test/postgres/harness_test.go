@@ -212,7 +212,7 @@ func withTenant(ctx context.Context, tenantID uuid.UUID) context.Context {
 // (bypasses RLS) and returns the tenant UUID. The tenant is active with all
 // default channel settings. slug is used only to give callers a human-readable
 // identifier; the tenant_id is a new UUIDv4.
-func seedTenant(t *testing.T, ctx context.Context, rawPool *dbseed.Pool, slug string) uuid.UUID {
+func seedTenant(t *testing.T, ctx context.Context, rawPool *dbseed.Pool, slug string) {
 	t.Helper()
 	tenantID := uuid.New()
 	_, err := rawPool.Exec(ctx, `
@@ -227,7 +227,6 @@ func seedTenant(t *testing.T, ctx context.Context, rawPool *dbseed.Pool, slug st
 		tenantID,
 	)
 	require.NoError(t, err, "seedTenant %s", slug)
-	return tenantID
 }
 
 // seedNotification inserts a minimal notifications row via the superuser pool
@@ -270,6 +269,8 @@ func seedNotification(
 // in consumer/service tests. eventID defaults to a new UUIDv7 string when
 // empty. tenantID is set as the envelope TenantID field. The payload is an
 // empty JSON object ({}).
+//
+//nolint:unused // pre-written infrastructure for future postgres tests
 func mkEnvelope(
 	t *testing.T,
 	eventType string,
@@ -297,6 +298,8 @@ func mkEnvelope(
 //	withTenant(context.Background(), tenantID)
 //
 // Useful when the caller does not hold an existing context.
+//
+//nolint:unused // pre-written infrastructure for future postgres tests
 func asTenantCtx(tenantID uuid.UUID) context.Context {
 	return pgcommon.WithGUCSet(context.Background(), domain.GUCSet{TenantID: tenantID.String()})
 }

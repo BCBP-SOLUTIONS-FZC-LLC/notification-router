@@ -89,12 +89,12 @@ func (s *fakeIAMClient) GetUserTenants(_ context.Context, _ uuid.UUID) ([]uuid.U
 // ── helpers ───────────────────────────────────────────────────────────────────
 
 // newRouterSvcFull builds a RouterService with the given inbox and optional
-// settings/IAM stubs. All other ports that are not under test are nil.
-func newRouterSvcFull(inbox *fakeInbox, settings port.SettingsRepository, iam port.IAMOrgMClient) *service.RouterService {
+// settings stub. All other ports that are not under test are nil (all 4
+// outbound HTTP clients fail-open when nil, so tests exercise the nil path).
+func newRouterSvcFull(inbox *fakeInbox, settings port.SettingsRepository) *service.RouterService {
 	return service.New(service.Config{
 		Inbox:    inbox,
 		Settings: settings,
-		IAM:      iam,
 		Log:      nil,
 	})
 }
@@ -230,7 +230,7 @@ func TestRouterService_ProcessEvent_TenantGate_SuspendedTenant(t *testing.T) {
 			Status:          "suspended",
 		},
 	}
-	svc := newRouterSvcFull(inbox, settings, nil)
+	svc := newRouterSvcFull(inbox, settings)
 
 	// A non-auth event for a suspended tenant must be blocked silently (nil).
 	env := envWithTenant("tender.received", tenantID)
@@ -254,7 +254,7 @@ func TestRouterService_ProcessEvent_TenantGate_AllowsAuthForSuspendedTenant(t *t
 			Status:          "suspended",
 		},
 	}
-	svc := newRouterSvcFull(inbox, settings, nil)
+	svc := newRouterSvcFull(inbox, settings)
 
 	// auth.password_reset must pass TENANT-GATE-1 (prefix "auth.")
 	env := envWithTenant("auth.password_reset", tenantID)
@@ -279,7 +279,7 @@ func TestRouterService_ProcessEvent_TenantGate_AllowsBillingForTrialExpired(t *t
 			Status:          "trial_expired",
 		},
 	}
-	svc := newRouterSvcFull(inbox, settings, nil)
+	svc := newRouterSvcFull(inbox, settings)
 
 	env := envWithTenant("billing.payment_past_due", tenantID)
 	err := svc.ProcessEvent(context.Background(), "billing-notification-q", env)
@@ -295,7 +295,7 @@ func TestRouterService_ProcessEvent_SettingsError_PropagatesError(t *testing.T) 
 	inbox := &fakeInbox{duplicate: false, callFn: true}
 	settingsErr := errors.New("settings repo unavailable")
 	settings := &fakeSettingsRepo{err: settingsErr}
-	svc := newRouterSvcFull(inbox, settings, nil)
+	svc := newRouterSvcFull(inbox, settings)
 
 	env := envWithTenant("auth.password_reset", tenantID)
 	err := svc.ProcessEvent(context.Background(), "auth-notification-q", env)
@@ -335,7 +335,7 @@ func TestRouterService_IsAlwaysAllowedType_CoveredByTenantGate(t *testing.T) {
 					MinUrgency:      domain.UrgencyNormal,
 				},
 			}
-			svc := newRouterSvcFull(inbox, settings, nil)
+			svc := newRouterSvcFull(inbox, settings)
 			env := envWithTenant(tc.typeCode, tenantID)
 			err := svc.ProcessEvent(context.Background(), "q", env)
 

@@ -38,6 +38,11 @@ func (r *TargetResolver) ResolveTargets(ctx context.Context, tenantID, userID uu
 		return r.resolveSlackTargets(ctx, tenantID, userID)
 	case domain.ChannelTeams:
 		return r.resolveTeamsTargets(ctx, tenantID, userID)
+	case domain.ChannelInApp, domain.ChannelEmail:
+		// in_app and email do not require target resolution — the target is the
+		// user's own inbox (in_app) or is resolved from the User Profile contact
+		// data already loaded before buildDeliveries is called (email).
+		return nil, nil
 	default:
 		return nil, nil
 	}

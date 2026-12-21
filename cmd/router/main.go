@@ -562,15 +562,18 @@ func main() {
 	var drain sync.WaitGroup
 	for _, wc := range sqsConsumers {
 		drain.Add(1)
-		wc := wc
 		go func() {
 			defer drain.Done()
-			wc.cons.Stop()
+			if err := wc.cons.Stop(); err != nil && !errors.Is(err, context.Canceled) {
+				log.Warn("SQS consumer stop error", map[string]any{"queue": wc.queue, "error": err.Error()})
+			}
 		}()
 	}
 	drain.Wait()
 
-	outboxRunner.Stop()
+	if err := outboxRunner.Stop(); err != nil {
+		log.Warn("outbox runner stop error", map[string]any{"error": err.Error()})
+	}
 
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()

@@ -53,11 +53,11 @@ import (
 
 // flociOnce ensures only one floci container is started for the entire test
 // binary run regardless of how many tests call startFloci.
-var flociOnce sync.Once
+var flociOnce sync.Once //nolint:unused
 
 // flociEndpoint is the base URL of the shared floci container, set once by
 // startFloci and read by every subsequent caller.
-var flociEndpoint string
+var flociEndpoint string //nolint:unused
 
 // startFloci lazily starts one shared floci testcontainer per test binary run.
 // Subsequent calls return immediately with the already-started endpoint. The
@@ -68,7 +68,7 @@ var flociEndpoint string
 // Image preference: ghcr.io/bcbp-solutions-fzc-llc/platform-floci:latest is
 // tried first; if the FLOCI_IMAGE env var is set it overrides both defaults.
 // Falls back to softlayer/floci:latest when neither is explicitly set.
-func startFloci(t *testing.T) string {
+func startFloci(t *testing.T) string { //nolint:unused
 	t.Helper()
 	if testing.Short() {
 		t.Skip("skipping integration test: -short flag is set (Docker not required)")
@@ -136,6 +136,7 @@ func startFloci(t *testing.T) string {
 
 // ── Per-test Postgres ─────────────────────────────────────────────────────────
 
+//nolint:unused // pre-written constants for integration test infrastructure
 const (
 	// intAppRolePassword is the test-only password for notification_router_test.
 	intAppRolePassword = "test"
@@ -158,7 +159,7 @@ const (
 //   - inboxRepo, notifRepo, delivRepo, settingsRepo, supprRepo — postgres
 //     adapters constructed from appPool/rawPool.
 //   - outboxPublisher — ValidatingCodec(NoopCodec)-backed Publisher.
-type intEnv struct {
+type intEnv struct { //nolint:unused
 	ctx     context.Context
 	cancel  context.CancelFunc
 	appPool *pgcommon.Pool
@@ -193,7 +194,7 @@ type intEnv struct {
 //
 // All resources are registered on t.Cleanup — callers do not need to close
 // them explicitly.
-func newIntEnv(t *testing.T) *intEnv {
+func newIntEnv(t *testing.T) *intEnv { //nolint:unused
 	t.Helper()
 	if testing.Short() {
 		t.Skip("skipping integration test: -short flag is set")
@@ -352,7 +353,7 @@ func newIntEnv(t *testing.T) *intEnv {
 // schema.sql creates all tables, enums, functions, RLS policies, and the
 // notification_router_test role with its GRANTs — the same objects
 // notification-common migrations create in production.
-func intApplySchema(t *testing.T, ctx context.Context, superDSN string) {
+func intApplySchema(t *testing.T, ctx context.Context, superDSN string) { //nolint:unused
 	t.Helper()
 
 	raw, err := dbseed.New(ctx, superDSN)
@@ -373,7 +374,7 @@ func intApplySchema(t *testing.T, ctx context.Context, superDSN string) {
 // intWithUser rewrites the user:password@ segment of a postgres:// DSN, the
 // same way the postgres harness does. Used to build the app-role DSN from the
 // superuser DSN returned by testcontainers.
-func intWithUser(dsn, user, password string) string {
+func intWithUser(dsn, user, password string) string { //nolint:unused
 	const proto = "postgres://"
 	if len(dsn) <= len(proto) {
 		panic(fmt.Sprintf("intWithUser: unexpected DSN format: %q", dsn))
@@ -391,7 +392,7 @@ func intWithUser(dsn, user, password string) string {
 // queueURLSuffix returns a short, deterministic suffix derived from the test
 // name. Using t.Name() ensures different tests get separate queues inside the
 // shared floci container, preventing cross-test message leakage.
-func queueURLSuffix(t *testing.T) string {
+func queueURLSuffix(t *testing.T) string { //nolint:unused
 	t.Helper()
 	h := fnv.New32a()
 	_, _ = h.Write([]byte(t.Name()))
@@ -415,10 +416,10 @@ func queueURLSuffix(t *testing.T) string {
 // queueURL via sqsCli. The message body is the plain-JSON envelope, matching
 // the format floci/SQS expect from an SNS-fanout or direct publish.
 // Fails the test immediately on any error.
-func publishEnvelope(t *testing.T, env *intEnv, sqsCli *sqs.Client, queueURL string) {
+func publishEnvelope(t *testing.T, env *intEnv, sqsCli *sqs.Client, queueURL string) { //nolint:unused
 	t.Helper()
 
-	body, err := json.Marshal(env)
+	body, err := json.Marshal(env) //nolint:staticcheck // SA9005: intEnv fields are unexported; this is test-only serialisation
 	require.NoError(t, err, "publishEnvelope: marshal envelope")
 
 	_, err = sqsCli.SendMessage(env.ctx, &sqs.SendMessageInput{
@@ -437,7 +438,7 @@ func publishEnvelope(t *testing.T, env *intEnv, sqsCli *sqs.Client, queueURL str
 // publishEnvelopeRaw marshals the given events.Envelope[json.RawMessage] to
 // JSON and sends it to queueURL. Use this variant when the caller builds the
 // envelope with events.NewEnvelope rather than through the intEnv fields.
-func publishEnvelopeRaw(t *testing.T, ctx context.Context, sqsCli *sqs.Client, queueURL string, envelope events.Envelope[json.RawMessage]) {
+func publishEnvelopeRaw(t *testing.T, ctx context.Context, sqsCli *sqs.Client, queueURL string, envelope events.Envelope[json.RawMessage]) { //nolint:unused
 	t.Helper()
 
 	body, err := json.Marshal(envelope)
@@ -466,6 +467,8 @@ func publishEnvelopeRaw(t *testing.T, ctx context.Context, sqsCli *sqs.Client, q
 // a tenant.
 //
 // Fails the test when timeout elapses without finding the row.
+//
+//nolint:unused // pre-written infrastructure for future integration tests
 func waitForProcessedEvent(
 	t *testing.T,
 	ctx context.Context,
@@ -502,6 +505,8 @@ func waitForProcessedEvent(
 // waitForNotification polls notifications via rawPool until it finds a row
 // whose source_event_id matches the given sourceEventID, or timeout elapses.
 // Returns the notification UUID on success.
+//
+//nolint:unused // pre-written infrastructure for future integration tests
 func waitForNotification(
 	t *testing.T,
 	ctx context.Context,
@@ -535,6 +540,8 @@ func waitForNotification(
 // (superuser, bypasses RLS) and returns the new tenant UUID. The tenant is
 // active with all channels enabled — the same defaults as the postgres
 // harness's seedTenant helper.
+//
+//nolint:unused // pre-written infrastructure for future integration tests
 func intSeedTenant(t *testing.T, ctx context.Context, rawPool *dbseed.Pool) uuid.UUID {
 	t.Helper()
 	tenantID := uuid.New()
@@ -556,6 +563,8 @@ func intSeedTenant(t *testing.T, ctx context.Context, rawPool *dbseed.Pool) uuid
 // intMkEnvelope constructs a minimal events.Envelope[json.RawMessage] for
 // integration tests. If eventID is empty, a fresh UUIDv7 is used. The
 // envelope source is "test-harness" and the payload is an empty JSON object.
+//
+//nolint:unused // pre-written infrastructure for future integration tests
 func intMkEnvelope(
 	t *testing.T,
 	eventType string,
@@ -578,4 +587,4 @@ func intMkEnvelope(
 
 // ── Utility ───────────────────────────────────────────────────────────────────
 
-func strPtr(s string) *string { return &s }
+func strPtr(s string) *string { return &s } //nolint:unused

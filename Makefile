@@ -90,7 +90,7 @@ godoc:
 
 # pin-base-images: fetch and pin the current SHA digests for Dockerfile base
 # images. Writes the digests both to the Dockerfile FROM lines and to
-# .docker-digests (a checked-in provenance record). CI verifies the two match.
+# .docker-digests (a checked-in provenance recordmak). CI verifies the two match.
 .PHONY: pin-base-images
 pin-base-images:
 	@echo "Fetching SHA digests for Dockerfile base images..."

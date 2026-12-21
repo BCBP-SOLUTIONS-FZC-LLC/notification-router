@@ -44,7 +44,7 @@ func TestMain(m *testing.M) {
 // startFlociForMain calls the package-level startFloci with a synthetic
 // testing.T. The endpoint is stored in the package-global flociEndpoint so all
 // tests can use it.
-func startFlociForMain(t interface {
+func startFlociForMain(_ interface {
 	Helper()
 	Skip(...any)
 	Logf(string, ...any)

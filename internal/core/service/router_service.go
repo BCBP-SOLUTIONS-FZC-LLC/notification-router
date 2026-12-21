@@ -148,9 +148,12 @@ func (s *RouterService) process(ctx context.Context, tenantID uuid.UUID, env eve
 		return nil // USER-GATE-1: no active recipients
 	}
 
-	// 7. ApplyUrgencyGate.
+	// 7. ApplyUrgencyGate — drop the event if rule urgency < tenant minimum.
 	if err := s.applyUrgencyGate(catalog, settings); err != nil {
-		return nil
+		if errors.Is(err, domain.ErrUserGate) {
+			return nil // urgency below tenant minimum — ack as no-op
+		}
+		return err
 	}
 
 	// 5. Write notifications + deliveries + outbox per recipient (ATOMIC-1).
@@ -506,10 +509,7 @@ func (s *RouterService) writeRecipient(ctx context.Context, tenantID uuid.UUID, 
 	}
 
 	// Resolve delivery targets and write delivery rows.
-	deliveries, err := s.buildDeliveries(ctx, tenantID, r, rule, n, settings, cascadeHeld, selfAction)
-	if err != nil {
-		return err
-	}
+	deliveries := s.buildDeliveries(ctx, tenantID, r, rule, n, settings, cascadeHeld, selfAction)
 	if len(deliveries) > 0 {
 		if err := s.delivRepo.InsertBatch(ctx, deliveries); err != nil {
 			return fmt.Errorf("insert deliveries: %w", err)
@@ -578,7 +578,7 @@ func (s *RouterService) writeRecipient(ctx context.Context, tenantID uuid.UUID, 
 // When cascadeHeld is true all delivery rows are written with status='held' (HOLD-1).
 // When selfAction is true (actor == recipient, Step 8) external channel rows are
 // suppressed; only the in_app delivery is written.
-func (s *RouterService) buildDeliveries(ctx context.Context, tenantID uuid.UUID, r port.UserContact, rule *domain.CatalogRule, n *domain.Notification, settings *port.TenantSettings, cascadeHeld, selfAction bool) ([]*domain.Delivery, error) {
+func (s *RouterService) buildDeliveries(ctx context.Context, tenantID uuid.UUID, r port.UserContact, rule *domain.CatalogRule, n *domain.Notification, settings *port.TenantSettings, cascadeHeld, selfAction bool) []*domain.Delivery {
 	var deliveries []*domain.Delivery
 	enabledSet := make(map[domain.Channel]bool, len(settings.EnabledChannels))
 	for _, ch := range settings.EnabledChannels {
@@ -658,7 +658,7 @@ func (s *RouterService) buildDeliveries(ctx context.Context, tenantID uuid.UUID,
 			}
 		}
 	}
-	return deliveries, nil
+	return deliveries
 }
 
 // applyUrgencyGate drops the notification if the catalog urgency is below the
@@ -692,6 +692,7 @@ func actorIDFromEnv(env events.Envelope[json.RawMessage]) uuid.UUID {
 }
 
 // deliveryEventType maps a channel to its outbound event type.
+// Returns empty string for in_app (no dispatch outbox event needed).
 func deliveryEventType(ch domain.Channel) string {
 	switch ch {
 	case domain.ChannelEmail:
@@ -702,6 +703,8 @@ func deliveryEventType(ch domain.Channel) string {
 		return domain.EventTypeSlackDeliveryRequested
 	case domain.ChannelTeams:
 		return domain.EventTypeTeamsDeliveryRequested
+	case domain.ChannelInApp:
+		return "" // in_app delivery has no dispatch event; handled by notification-api
 	default:
 		return ""
 	}

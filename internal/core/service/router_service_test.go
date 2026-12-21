@@ -144,13 +144,6 @@ func TestResolveRecipients_TenderContext_MissingTenderID_ReturnsErrUserGate(t *t
 
 // ── writeRecipient ────────────────────────────────────────────────────────────
 
-// stubInboxForService is a minimal port.Inbox that always claims and calls fn.
-type stubInboxForService struct{}
-
-func (s *stubInboxForService) ProcessOnce(_ context.Context, _, _, _ string, fn func(context.Context) error) (bool, error) {
-	return false, fn(context.Background())
-}
-
 // stubNotifRepo records InsertOrCollapse calls.
 type stubNotifRepo struct {
 	inserted bool
@@ -289,9 +282,8 @@ func TestWriteRecipient_InApp_EnqueuesNotificationCreated(t *testing.T) {
 	recipient := port.UserContact{UserID: uuid.New(), Status: "active"}
 
 	env := events.NewEnvelope("auth.password_reset", "test", json.RawMessage(`{}`))
-	err := svc.writeRecipient(ctx, uuid.New(), recipient, rule, settings, env)
+	require.NoError(t, svc.writeRecipient(ctx, uuid.New(), recipient, rule, settings, env))
 
-	require.NoError(t, err)
 	assert.True(t, delivRepo.batchCalled, "in_app delivery must be inserted")
 	assert.GreaterOrEqual(t, pub.calls, 1, "NotificationCreated must be enqueued")
 }
@@ -322,9 +314,8 @@ func TestBuildDeliveries_InAppAlwaysAdded(t *testing.T) {
 	n := &domain.Notification{ID: uuid.New(), CreatedAt: time.Now()}
 	r := port.UserContact{UserID: uuid.New(), Status: "active"}
 
-	deliveries, err := svc.buildDeliveries(context.Background(), uuid.New(), r, rule, n, settings, false, false)
+	deliveries := svc.buildDeliveries(context.Background(), uuid.New(), r, rule, n, settings, false, false)
 
-	require.NoError(t, err)
 	require.Len(t, deliveries, 1)
 	assert.Equal(t, domain.ChannelInApp, deliveries[0].Channel)
 }
@@ -341,9 +332,8 @@ func TestBuildDeliveries_EmailAdded_NotSuppressed(t *testing.T) {
 	n := &domain.Notification{ID: uuid.New(), CreatedAt: time.Now()}
 	r := port.UserContact{UserID: uuid.New(), Email: "user@example.com", Status: "active"}
 
-	deliveries, err := svc.buildDeliveries(context.Background(), uuid.New(), r, rule, n, settings, false, false)
+	deliveries := svc.buildDeliveries(context.Background(), uuid.New(), r, rule, n, settings, false, false)
 
-	require.NoError(t, err)
 	require.Len(t, deliveries, 1)
 	assert.Equal(t, domain.ChannelEmail, deliveries[0].Channel)
 }
@@ -358,8 +348,7 @@ func TestBuildDeliveries_EmailSkipped_Suppressed(t *testing.T) {
 	n := &domain.Notification{ID: uuid.New(), CreatedAt: time.Now()}
 	r := port.UserContact{UserID: uuid.New(), Email: "suppressed@example.com", Status: "active"}
 
-	deliveries, err := svc.buildDeliveries(context.Background(), uuid.New(), r, rule, n, settings, false, false)
-	require.NoError(t, err)
+	deliveries := svc.buildDeliveries(context.Background(), uuid.New(), r, rule, n, settings, false, false)
 	assert.Empty(t, deliveries, "suppressed email must not produce a delivery row")
 }
 
@@ -373,8 +362,7 @@ func TestBuildDeliveries_EmailSkipped_EmptyAddress(t *testing.T) {
 	n := &domain.Notification{ID: uuid.New(), CreatedAt: time.Now()}
 	r := port.UserContact{UserID: uuid.New(), Email: "", Status: "active"} // no email
 
-	deliveries, err := svc.buildDeliveries(context.Background(), uuid.New(), r, rule, n, settings, false, false)
-	require.NoError(t, err)
+	deliveries := svc.buildDeliveries(context.Background(), uuid.New(), r, rule, n, settings, false, false)
 	assert.Empty(t, deliveries)
 }
 
@@ -390,8 +378,7 @@ func TestBuildDeliveries_PushAdded(t *testing.T) {
 	n := &domain.Notification{ID: uuid.New(), CreatedAt: time.Now()}
 	r := port.UserContact{UserID: uuid.New(), Status: "active"}
 
-	deliveries, err := svc.buildDeliveries(context.Background(), uuid.New(), r, rule, n, settings, false, false)
-	require.NoError(t, err)
+	deliveries := svc.buildDeliveries(context.Background(), uuid.New(), r, rule, n, settings, false, false)
 	require.Len(t, deliveries, 1)
 	assert.Equal(t, domain.ChannelPush, deliveries[0].Channel)
 	assert.Equal(t, token, deliveries[0].TargetRef)
@@ -407,8 +394,7 @@ func TestBuildDeliveries_ChannelNotEnabled_Skipped(t *testing.T) {
 	n := &domain.Notification{ID: uuid.New(), CreatedAt: time.Now()}
 	r := port.UserContact{UserID: uuid.New(), Status: "active"}
 
-	deliveries, err := svc.buildDeliveries(context.Background(), uuid.New(), r, rule, n, settings, false, false)
-	require.NoError(t, err)
+	deliveries := svc.buildDeliveries(context.Background(), uuid.New(), r, rule, n, settings, false, false)
 	assert.Empty(t, deliveries, "push must be skipped when not in enabled channels")
 }
 

@@ -53,11 +53,6 @@ import (
 func TestWire_AllConsumers_UnknownEventType_AckedWithDedup(t *testing.T) {
 	t.Parallel()
 
-	type consumerCase struct {
-		queue   string
-		newFunc func() events.Handler
-	}
-
 	// All 9 intake queues. Each test spins a fresh Postgres container.
 	cases := []struct {
 		queue string

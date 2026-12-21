@@ -14,10 +14,6 @@ import (
 
 // ── wrapConnErr — remaining branches ─────────────────────────────────────────
 
-type stubPgError struct{ code string }
-
-func (e *stubPgError) Error() string { return "pgconn: " + e.code }
-
 func TestWrapConnErr_NilPassthroughGaps(t *testing.T) {
 	t.Parallel()
 	assert.NoError(t, wrapConnErr(nil))
