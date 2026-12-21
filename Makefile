@@ -53,6 +53,14 @@ SCHEMA_GOV_IMAGE    ?= ghcr.io/bcbp-solutions-fzc-llc/platform-schemagov:0.4
 # Image is published linux/amd64 only; Apple Silicon needs this for pull/run.
 SCHEMA_GOV_PLATFORM ?= linux/amd64
 
+# trivy: local mirror of the CI CVE scan gate — build the amd64 image, then
+# fail on CRITICAL/HIGH/UNKNOWN CVEs that have a fix (.trivyignore applies
+# automatically). The Dockerfile needs the go_private_token build secret:
+# GO_PRIVATE_TOKEN from the environment, else `gh auth token`.
+TRIVY_IMAGE ?= notification-router-trivy
+GO_PRIVATE_TOKEN ?= $(shell gh auth token 2>/dev/null)
+export GO_PRIVATE_TOKEN
+
 # -----------------------------
 # SETUP
 # -----------------------------
@@ -60,12 +68,50 @@ SCHEMA_GOV_PLATFORM ?= linux/amd64
 .PHONY: setup
 setup:
 	@test -f .env || cp .env-example .env
+	@mkdir -p .git/hooks
+	@test -f .githooks/pre-commit && cp .githooks/pre-commit .git/hooks/pre-commit && chmod +x .git/hooks/pre-commit || true
+	@test -f .githooks/pre-push && cp .githooks/pre-push .git/hooks/pre-push && chmod +x .git/hooks/pre-push || true
 	@echo "Environment ready (.env)"
+
+.PHONY: install-hooks
+install-hooks:
+	@mkdir -p .git/hooks
+	@cp .githooks/pre-commit .git/hooks/pre-commit
+	@cp .githooks/pre-push .git/hooks/pre-push
+	@chmod +x .git/hooks/pre-commit .git/hooks/pre-push
+	@echo "Installed git hooks"
+
+# godoc: serve package documentation locally using pkgsite.
+# Opens http://localhost:8080 — browse to the module path in the UI.
+.PHONY: godoc
+godoc:
+	@echo "Starting pkgsite at http://localhost:8080 — press Ctrl-C to stop"
+	$(GO) run golang.org/x/pkgsite/cmd/pkgsite@latest -open .
+
+# pin-base-images: fetch and pin the current SHA digests for Dockerfile base
+# images. Writes the digests both to the Dockerfile FROM lines and to
+# .docker-digests (a checked-in provenance record). CI verifies the two match.
+.PHONY: pin-base-images
+pin-base-images:
+	@echo "Fetching SHA digests for Dockerfile base images..."
+	@GOLANG_DIGEST=$$(docker buildx imagetools inspect golang:1.26.12-alpine --format '{{.Manifest.Digest}}') && \
+	 DEBIAN_DIGEST=$$(docker buildx imagetools inspect debian:bookworm-slim --format '{{.Manifest.Digest}}') && \
+	 DISTROLESS_DIGEST=$$(docker buildx imagetools inspect gcr.io/distroless/static-debian12:nonroot --format '{{.Manifest.Digest}}') && \
+	 sed -i.bak -E \
+	   -e "s|^FROM golang:1.26.12-alpine(@sha256:[0-9a-f]+)?|FROM golang:1.26.12-alpine@$$GOLANG_DIGEST|" \
+	   -e "s|^FROM debian:bookworm-slim(@sha256:[0-9a-f]+)?|FROM debian:bookworm-slim@$$DEBIAN_DIGEST|" \
+	   -e "s|^FROM gcr.io/distroless/static-debian12:nonroot(@sha256:[0-9a-f]+)?|FROM gcr.io/distroless/static-debian12:nonroot@$$DISTROLESS_DIGEST|" \
+	   Dockerfile && rm -f Dockerfile.bak && \
+	 echo "golang:1.26.12-alpine $$GOLANG_DIGEST" > .docker-digests && \
+	 echo "gcr.io/distroless/static-debian12:nonroot $$DISTROLESS_DIGEST" >> .docker-digests && \
+	 echo "debian:bookworm-slim $$DEBIAN_DIGEST" >> .docker-digests && \
+	 echo "Digests written to .docker-digests — commit both Dockerfile and .docker-digests"
 
 .PHONY: help
 help:
 	@echo "Available commands:"
-	@echo "  make setup              - copy .env-example to .env if missing"
+	@echo "  make setup              - copy .env-example to .env if missing; install .githooks/pre-commit + pre-push"
+	@echo "  make install-hooks      - (re)install .githooks/pre-commit + pre-push into .git/hooks"
 	@echo "  make tidy               - go mod tidy"
 	@echo "  make fmt                - go fmt ./..."
 	@echo "  make fmt-check          - verify gofmt formatting (mirrors CI)"
@@ -79,19 +125,29 @@ help:
 	@echo "  make test-unit          - unit tests only (no Docker required)"
 	@echo "  make test-postgres      - Postgres + RLS integration tests (requires Docker)"
 	@echo "  make test-integration   - cross-layer integration tests (SNS/SQS/Glue via floci)"
+	@echo "  make test-smoke         - CI-only image gate: size <=100MB + startup-gate check"
 	@echo "  make race               - all tests with -race flag"
 	@echo "  make build              - compile bin/notification-router"
 	@echo "  make cover              - coverage HTML report"
+	@echo "  make cover-func         - coverage summary by function"
 	@echo "  make ci                 - tidy + fmt-check + vet + lint + arch-lint + test-ci + build"
-	@echo "  make schema-verify      - pre-deploy check: each schema AVAILABLE in Glue registry"
-	@echo "  make schema-extract     - derive internal/adapter/outbound/eventbus/schemas/*.json"
-	@echo "  make schema-register    - register event schemas to Glue (requires AWS)"
-	@echo "  make schema-diff        - diff two schemas: CURRENT=<path> PROPOSED=<path>"
-	@echo "  make docker-up          - start local PG + PgBouncer + Valkey + floci"
+	@echo "  make trivy              - build the image and Trivy-scan it like CI (CRITICAL/HIGH/UNKNOWN, fixed only)"
+	@echo "  make godoc              - serve local godoc/pkgsite at http://localhost:8080"
+	@echo "  make pin-base-images    - fetch + pin SHA digests for Dockerfile base images"
+	@echo "  make docker-up          - start local PG + PgBouncer + Valkey + floci + floci-ui"
 	@echo "  make docker-down        - stop local containers"
 	@echo "  make mod-verify         - go mod verify"
 	@echo "  make vuln-check         - govulncheck on internal + pkg"
 	@echo "  make clean              - remove build artefacts"
+	@echo ""
+	@echo "Schema governance (platform-schemagov 0.4):"
+	@echo "  make schema-pull        - pull the schema-gov Docker image"
+	@echo "  make schema-extract     - derive internal/adapter/outbound/eventbus/schemas/*.json from api/asyncapi.yaml"
+	@echo "  make schema-validate    - validate AsyncAPI + event schemas (no AWS needed)"
+	@echo "  make schema-diff        - diff two schemas: CURRENT=<path> PROPOSED=<path>"
+	@echo "  make schema-register    - register event schemas to both Glue registries (requires AWS)"
+	@echo "  make schema-verify      - pre-deploy check: each schema AVAILABLE in both Glue registries (requires AWS)"
+	@echo "  make schema-prune       - dry-run: list orphaned Glue schemas across both registries"
 
 # -----------------------------
 # GO BASICS
@@ -155,6 +211,20 @@ metrics-inventory:
 .PHONY: arch-lint
 arch-lint:
 	bash .github/scripts/arch-lint.sh
+
+# trivy: local mirror of ci.yml's "Trivy CVE scan" gate — build the amd64
+# image, then fail on CRITICAL/HIGH/UNKNOWN CVEs that have a fix (.trivyignore
+# applies automatically). The Dockerfile needs the go_private_token build
+# secret: GO_PRIVATE_TOKEN from the environment, else `gh auth token`.
+# The pre-push hook runs it; skip once with `SKIP_TRIVY=1 git push`.
+.PHONY: trivy
+trivy:
+	@command -v trivy >/dev/null || { echo "trivy not found (brew install trivy)"; exit 1; }
+	@test -n "$$GO_PRIVATE_TOKEN" || { echo "GO_PRIVATE_TOKEN is empty: export it or run 'gh auth login'"; exit 1; }
+	docker build --platform linux/amd64 \
+	  --secret id=go_private_token,env=GO_PRIVATE_TOKEN \
+	  -t $(TRIVY_IMAGE) .
+	trivy image --severity CRITICAL,HIGH,UNKNOWN --ignore-unfixed --exit-code 1 $(TRIVY_IMAGE)
 
 # -----------------------------
 # TESTS
@@ -228,6 +298,10 @@ test-postgres:
 test-integration:
 	RUN_MIGRATIONS=false $(GO) test $(TEST_INT_PKGS) -tags=integration -count=1 -timeout 300s -v
 
+.PHONY: test-smoke
+test-smoke:
+	bash .github/scripts/smoke-tests.sh
+
 .PHONY: race
 race:
 	$(MAKE) -j3 _test-unit _test-postgres _test-integration
@@ -251,7 +325,7 @@ build:
 .PHONY: docker-up
 docker-up:
 	@echo "Starting local PostgreSQL + PgBouncer + Valkey + floci (SNS/SQS/Glue) + floci-ui (http://localhost:4500)..."
-	docker compose up -d postgres pgbouncer valkey floci floci-ui
+	docker compose up -d postgres pgbouncer redis floci floci-ui
 
 .PHONY: docker-down
 docker-down:
@@ -295,20 +369,12 @@ schema-extract:
 	  --schema-dir internal/adapter/outbound/eventbus/schemas
 	@echo "Done. Run 'git add internal/adapter/outbound/eventbus/schemas/' to stage."
 
-.PHONY: schema-register
-schema-register:
-	@test -n "$(GLUE_REGISTRY_ARN)" || { \
-	  echo "GLUE_REGISTRY_ARN is not set — add it to .env"; \
-	  exit 1; \
-	}
-	@echo "Registering schemas -> notification-events"
+.PHONY: schema-validate
+schema-validate: schema-extract
 	docker run --rm --platform "$(SCHEMA_GOV_PLATFORM)" \
 	  -v "$(CURDIR)":/workspace \
-	  -e AWS_ACCESS_KEY_ID -e AWS_SECRET_ACCESS_KEY -e AWS_SESSION_TOKEN \
-	  -e AWS_REGION="$(AWS_REGION)" \
-	  -e AWS_ENDPOINT_URL="$(AWS_ENDPOINT_URL)" \
-	  "$(SCHEMA_GOV_IMAGE)" register \
-	  --registry   notification-events \
+	  "$(SCHEMA_GOV_IMAGE)" validate \
+	  --asyncapi   api/asyncapi.yaml \
 	  --schema-dir internal/adapter/outbound/eventbus/schemas
 
 .PHONY: schema-diff
@@ -324,33 +390,111 @@ schema-diff:
 	  --proposed    "$(PROPOSED)" \
 	  --schema-name "$(or $(SCHEMA_NAME),$(notdir $(basename $(PROPOSED))))"
 
-# schema-verify: fail unless every produced schema has an AVAILABLE version
-# in the Glue registry — the exact lookup GlueCodec does at startup.
-# Surfaces "pod would CrashLoop on NewGlueCodec" pre-deploy.
-.PHONY: schema-verify
-schema-verify:
-	@test -n "$(AWS_REGION)" || { \
-	  echo "AWS_REGION is not set — add it to .env"; \
+# schema-register: register event schemas to BOTH Glue registries (SCHEMA-7).
+# notification-events: NotificationCreated, NotificationRead, NotificationDeliveryFailed.
+# notification-dispatch: EmailDeliveryRequested, PushDeliveryRequested,
+#   SlackDeliveryRequested, TeamsDeliveryRequested.
+# Note: `make docker-up` already registers all 7 schemas via scripts/init-floci.sh —
+# this target is for re-registering after a schema change without a full container restart,
+# or for registering against real AWS.
+.PHONY: schema-register
+schema-register:
+	@test -n "$(GLUE_REGISTRY_NOTIFICATION_EVENTS_NAME)" || { \
+	  echo "GLUE_REGISTRY_NOTIFICATION_EVENTS_NAME is not set — add it to .env"; \
 	  exit 1; \
 	}
+	@test -n "$(GLUE_REGISTRY_NOTIFICATION_DISPATCH_NAME)" || { \
+	  echo "GLUE_REGISTRY_NOTIFICATION_DISPATCH_NAME is not set — add it to .env"; \
+	  exit 1; \
+	}
+	@rm -rf .tmp/glue-events .tmp/glue-dispatch; \
+	bash .github/scripts/stage-produced-event-schemas.sh .tmp/glue-events events; \
+	bash .github/scripts/stage-produced-event-schemas.sh .tmp/glue-dispatch dispatch; \
+	echo "Registering schemas -> $(GLUE_REGISTRY_NOTIFICATION_EVENTS_NAME)"; \
+	docker run --rm --platform "$(SCHEMA_GOV_PLATFORM)" \
+	  -v "$(CURDIR)":/workspace \
+	  -e AWS_ACCESS_KEY_ID -e AWS_SECRET_ACCESS_KEY -e AWS_SESSION_TOKEN \
+	  -e AWS_REGION="$(AWS_REGION)" \
+	  -e AWS_ENDPOINT_URL="$(AWS_ENDPOINT_URL)" \
+	  "$(SCHEMA_GOV_IMAGE)" register \
+	  --registry   "$(GLUE_REGISTRY_NOTIFICATION_EVENTS_NAME)" \
+	  --schema-dir .tmp/glue-events || exit 1; \
+	echo "Registering schemas -> $(GLUE_REGISTRY_NOTIFICATION_DISPATCH_NAME)"; \
+	docker run --rm --platform "$(SCHEMA_GOV_PLATFORM)" \
+	  -v "$(CURDIR)":/workspace \
+	  -e AWS_ACCESS_KEY_ID -e AWS_SECRET_ACCESS_KEY -e AWS_SESSION_TOKEN \
+	  -e AWS_REGION="$(AWS_REGION)" \
+	  -e AWS_ENDPOINT_URL="$(AWS_ENDPOINT_URL)" \
+	  "$(SCHEMA_GOV_IMAGE)" register \
+	  --registry   "$(GLUE_REGISTRY_NOTIFICATION_DISPATCH_NAME)" \
+	  --schema-dir .tmp/glue-dispatch
+
+# schema-verify: fail unless every produced schema has an AVAILABLE version
+# whose definition matches this checkout's file, in its own registry — the
+# exact lookup GlueCodec does at startup (GetSchemaByDefinition).
+# Surfaces "pod would CrashLoop on NewGlueCodec" pre-deploy.
+# Requires GLUE_REGISTRY_NOTIFICATION_EVENTS_NAME/GLUE_REGISTRY_NOTIFICATION_DISPATCH_NAME,
+# AWS credentials (or AWS_ENDPOINT_URL for floci) and python3.
+.PHONY: schema-verify
+schema-verify:
+	@test -n "$(GLUE_REGISTRY_NOTIFICATION_EVENTS_NAME)" || { \
+	  echo "GLUE_REGISTRY_NOTIFICATION_EVENTS_NAME is not set — add it to .env"; \
+	  exit 1; \
+	}
+	@test -n "$(GLUE_REGISTRY_NOTIFICATION_DISPATCH_NAME)" || { \
+	  echo "GLUE_REGISTRY_NOTIFICATION_DISPATCH_NAME is not set — add it to .env"; \
+	  exit 1; \
+	}
+	@rm -rf .tmp/verify-events .tmp/verify-dispatch
+	@bash .github/scripts/stage-produced-event-schemas.sh .tmp/verify-events events >/dev/null
+	@bash .github/scripts/stage-produced-event-schemas.sh .tmp/verify-dispatch dispatch >/dev/null
 	@failed=""; count=0; \
-	for file in internal/adapter/outbound/eventbus/schemas/*.json; do \
-	  name=$$(basename "$$file" .json); count=$$((count + 1)); \
-	  def=$$(python3 -c 'import json,sys; sys.stdout.write(json.dumps(json.load(open(sys.argv[1])), separators=(",", ":")))' "$$file"); \
-	  status=$$(aws glue get-schema-by-definition \
-	      --schema-id "RegistryName=notification-events,SchemaName=$$name" \
-	      --schema-definition "$$def" \
-	      --region "$(AWS_REGION)" --query Status --output text 2>/dev/null); \
-	  if [ "$$status" != "AVAILABLE" ]; then \
-	    failed="$$failed notification-events:$$name($${status:-not-registered})"; \
-	  fi; \
+	for pair in "$(GLUE_REGISTRY_NOTIFICATION_EVENTS_NAME):.tmp/verify-events" "$(GLUE_REGISTRY_NOTIFICATION_DISPATCH_NAME):.tmp/verify-dispatch"; do \
+	  registry=$${pair%%:*}; dir=$${pair#*:}; \
+	  for file in $$dir/*.json; do \
+	    name=$$(basename "$$file" .json); count=$$((count + 1)); \
+	    def=$$(python3 -c 'import json,sys; sys.stdout.write(json.dumps(json.load(open(sys.argv[1])), separators=(",", ":")))' "$$file"); \
+	    status=$$(aws glue get-schema-by-definition \
+	        --schema-id "RegistryName=$$registry,SchemaName=$$name" \
+	        --schema-definition "$$def" \
+	        --region "$(AWS_REGION)" --query Status --output text 2>/dev/null); \
+	    if [ "$$status" != "AVAILABLE" ]; then \
+	      failed="$$failed $$registry:$$name($${status:-not-registered})"; \
+	    fi; \
+	  done; \
 	done; \
+	rm -rf .tmp/verify-events .tmp/verify-dispatch; \
 	if [ -n "$$failed" ]; then \
 	  echo "FAIL: this checkout's schema definition is not registered+AVAILABLE:$$failed"; \
-	  echo "     run 'make schema-register' to register it"; \
+	  echo "     run 'make schema-register' (or wait for schema-registry.yml) to register it"; \
 	  exit 1; \
 	fi; \
-	echo "OK: all $$count schema definitions registered and AVAILABLE"
+	echo "OK: all $$count schema definitions registered and AVAILABLE across both registries"
+
+# schema-prune: dry-run scan for orphaned Glue schemas in BOTH registries
+# (exist in Glue, no matching produced schema here). EXECUTE=true archives +
+# deletes. Requires GLUE_REGISTRY_* vars and AWS credentials or AWS_ENDPOINT_URL.
+.PHONY: schema-prune
+schema-prune:
+	@test -n "$(GLUE_REGISTRY_NOTIFICATION_EVENTS_NAME)" || { echo "GLUE_REGISTRY_NOTIFICATION_EVENTS_NAME is not set"; exit 1; }
+	@test -n "$(GLUE_REGISTRY_NOTIFICATION_DISPATCH_NAME)" || { echo "GLUE_REGISTRY_NOTIFICATION_DISPATCH_NAME is not set"; exit 1; }
+	@rm -rf .tmp/prune-events .tmp/prune-dispatch
+	@bash .github/scripts/stage-produced-event-schemas.sh .tmp/prune-events events >/dev/null
+	@bash .github/scripts/stage-produced-event-schemas.sh .tmp/prune-dispatch dispatch >/dev/null
+	@for pair in "$(GLUE_REGISTRY_NOTIFICATION_EVENTS_NAME):.tmp/prune-events" "$(GLUE_REGISTRY_NOTIFICATION_DISPATCH_NAME):.tmp/prune-dispatch"; do \
+	  registry=$${pair%%:*}; dir=$${pair#*:}; \
+	  execute="$(if $(filter true,$(EXECUTE)),--execute,)"; \
+	  echo "Pruning orphaned schemas -> $$registry"; \
+	  docker run --rm --platform "$(SCHEMA_GOV_PLATFORM)" \
+	    -v "$(CURDIR)":/workspace \
+	    -e AWS_ACCESS_KEY_ID -e AWS_SECRET_ACCESS_KEY -e AWS_SESSION_TOKEN \
+	    -e AWS_REGION="$(AWS_REGION)" \
+	    -e AWS_ENDPOINT_URL="$(AWS_ENDPOINT_URL)" \
+	    "$(SCHEMA_GOV_IMAGE)" prune \
+	    --registry "$$registry" \
+	    --schema-dir "$$dir" \
+	    $$execute || exit 1; \
+	done
 
 # -----------------------------
 # CLEAN
