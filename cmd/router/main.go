@@ -24,9 +24,13 @@ import (
 
 	consumeradapter "github.com/BCBP-SOLUTIONS-FZC-LLC/notification-router/internal/adapter/inbound/consumer"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/notification-router/internal/adapter/inbound/sqspipeline"
+	billingadapter "github.com/BCBP-SOLUTIONS-FZC-LLC/notification-router/internal/adapter/outbound/billing"
 	eventbusadapter "github.com/BCBP-SOLUTIONS-FZC-LLC/notification-router/internal/adapter/outbound/eventbus"
+	iamorgmadapter "github.com/BCBP-SOLUTIONS-FZC-LLC/notification-router/internal/adapter/outbound/iamorgm"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/notification-router/internal/adapter/outbound/metrics"
 	pgadapter "github.com/BCBP-SOLUTIONS-FZC-LLC/notification-router/internal/adapter/outbound/postgres"
+	tenderadapter "github.com/BCBP-SOLUTIONS-FZC-LLC/notification-router/internal/adapter/outbound/tender"
+	uprofadapter "github.com/BCBP-SOLUTIONS-FZC-LLC/notification-router/internal/adapter/outbound/userprofile"
 	valkeyadapter "github.com/BCBP-SOLUTIONS-FZC-LLC/notification-router/internal/adapter/outbound/valkey"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/notification-router/internal/core/domain"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/notification-router/internal/core/port"
@@ -69,7 +73,7 @@ func initLibraryMetrics(log port.Logger) {
 }
 
 func main() {
-	appEnv := envOr("APP_ENV", "local")
+	appEnv := resolveAppEnv()
 
 	// ── 1. Logger — Zap via platform-gincommon ───────────────────────────────
 	log, err := logger.NewLogger(loggerEnv(appEnv))
@@ -320,8 +324,17 @@ func main() {
 	settingsRepo := pgadapter.NewSettingsRepository(pool)
 	supprRepo := pgadapter.NewSuppressionRepository(pool)
 
-	// TODO: wire outbound HTTP clients (IAMOrgMClient, UserProfileClient,
-	// BillingClient, TenderClient, TargetResolver) using httpx.NewClient.
+	// ── 9a. Outbound HTTP clients ─────────────────────────────────────────────
+	// All four fail open — an upstream outage degrades notification content but
+	// never fails the commit or causes data loss. Env vars for each:
+	//   IAM_ORG_MEMBERSHIP_BASE_URL / IAM_ORG_MEMBERSHIP_TIMEOUT_MS
+	//   USER_PROFILE_BASE_URL       / USER_PROFILE_TIMEOUT_MS
+	//   BILLING_BASE_URL            / BILLING_TIMEOUT_MS
+	//   TENDER_BASE_URL             / TENDER_TIMEOUT_MS
+	iamClient := iamorgmadapter.New(log)
+	uprofClient := uprofadapter.New(log)
+	billingClient := billingadapter.New(log)
+	tenderClient := tenderadapter.New(log)
 
 	svc := service.New(service.Config{
 		Inbox:     inboxRepo,
@@ -332,10 +345,10 @@ func main() {
 		Suppr:     supprRepo,
 		Targets:   pgadapter.NewTargetResolver(pool),
 		Cache:     cache,
-		IAM:       nil, // TODO: wire iamclient.New(log)
-		UserProf:  nil, // TODO: wire uprofclient.New(log)
-		Billing:   nil, // TODO: wire billingclient.New(log)
-		Tender:    nil, // TODO: wire tenderclient.New(log)
+		IAM:       iamClient,
+		UserProf:  uprofClient,
+		Billing:   billingClient,
+		Tender:    tenderClient,
 		Log:       log,
 	})
 
@@ -436,7 +449,6 @@ func main() {
 	}
 
 	for _, wc := range sqsConsumers {
-		wc := wc
 		go func() {
 			defer func() {
 				if r := recover(); r != nil {
@@ -466,6 +478,17 @@ func main() {
 			log.Error("metrics server error", map[string]any{"error": err.Error()})
 		}
 	}()
+
+	// ── 11b. Gauge exporters (§11.2 — LLD) ───────────────────────────────────
+	// Two 5-min ticker goroutines that keep the outbox_pending and dlq_depth
+	// gauges fresh for Prometheus. See exporters.go. The actual query
+	// implementations are stubbed here pending a GaugeRepository in the
+	// postgres adapter; wire them alongside the gauge metric registration.
+	runNotificationExporters(ctx,
+		func() (int64, error) { return 0, nil }, // outbox pending — TODO: query outbox_events
+		func() (int64, error) { return 0, nil }, // dlq depth — TODO: SQS GetQueueAttributes per DLQ
+		log,
+	)
 
 	log.Info("service starting", map[string]any{
 		"service":   cfg.ServiceName,
@@ -529,32 +552,5 @@ func envInt(key string, def int) int {
 	return def
 }
 
-func loggerEnv(appEnv string) string {
-	switch appEnv {
-	case "prod", "staging":
-		return "production"
-	default:
-		return "development"
-	}
-}
-
-// buildTopicCodec returns a GlueCodec when registryName is set, or a
-// NoopCodec when unset (dev/test without a Glue registry).
-func buildTopicCodec(ctx context.Context, client *glue.Client, registryName string, schemaNames []string) (events.Codec, error) {
-	if registryName == "" {
-		return eventbusadapter.NoopCodec{}, nil
-	}
-	return eventbusadapter.NewGlueCodec(ctx, client, registryName, schemaNames)
-}
-
-// buildTopicPublisher returns an SNS publisher when topicARN is set, or
-// NoopPublisher when unset (dev/test with no SNS running).
-func buildTopicPublisher(topicARN string, codec events.Codec, log port.Logger) (events.Publisher, error) {
-	if topicARN == "" {
-		return eventbusadapter.NoopPublisher{}, nil
-	}
-	return events.NewSNSPublisher(events.SNSConfig{
-		TopicARN: topicARN,
-		Logger:   log,
-	}, events.WithCodec(codec))
-}
+// loggerEnv, resolveAppEnv, buildTopicCodec, buildTopicPublisher live in
+// identity.go and wiring.go respectively (extracted for readability).
