@@ -442,12 +442,254 @@ The full invariant list is documented in [`.claude/database-schema.md`](.claude/
 
 | ID | Rule | Where enforced |
 |---|---|---|
+| **RLS-1..5** | ENABLE + FORCE ROW LEVEL SECURITY on `notifications` and `notification_deliveries`; `rls_check_tenant` function; `notification_router` role never holds BYPASSRLS | Schema (notification-common) |
 | **RLS-6** | Every INSERT sets `app.tenant_id` GUC via `requestctx.WithTenant` → `pgcommon.WithGUCSet` inside the tx. Never session-scoped. | CI grep, PreToolUse hook |
 | **DEDUP-1** | Inbox claim (`INSERT INTO processed_events`) is the **first** write inside every consuming transaction | `InboxRepository.ProcessOnce` as tx owner |
+| **DEDUP-2** | WorkflowTaskDeferred sets `notif:dedup:defer:<key>` (7-day TTL) so a subsequent WorkflowTaskCreated is reclassified | `valkey.Cache.SetNX` |
+| **DEDUP-3** | `ackUnknown` claims unknown event types in `processed_events` to prevent replay storms | `consumer/dedup.go` |
+| **DEDUP-4** | `ON CONFLICT DO NOTHING` on `processed_events` insert — concurrent SQS redelivery never errors | `inbox.Store.Process` |
 | **ATOMIC-1** | `notifications` + `notification_deliveries` + `outbox_events` in one `RunInTx` | `inbox.Store.Process` callback |
 | **IDEMP-1** | `notifications.id` = `UUIDv5(sourceEventID, userID, typeCode)` — always | `domain.NewNotificationID` |
 | **IDEMP-2** | `notification_deliveries.id` = `UUIDv5(notificationID, channel, targetRef)` — always | `domain.NewDeliveryID` |
 | **OUTBOX-1** | Only this service runs the outbox runner in the Notification domain | `cmd/router/main.go` only |
 | **OUTBOX-2** | `outbox.EnqueueOrdered` keyed on `tenant_id/notification_id` | `eventbus/publisher.go` only |
+| **COLLAPSE-1** | Collapse against UNREAD rows within COLLAPSE_WINDOW seconds (UPDATE path, not INSERT) | `NotificationRepository.InsertOrCollapse` |
 | **COLLAPSE-2** | Collapse detection uses `SELECT … FOR UPDATE` | `NotificationRepository.FindForCollapse` |
+| **HOLD-1** | Cascade-held deliveries written as `status='held'`; no dispatch outbox row emitted | `RouterService.buildDeliveries` |
+| **HOLD-2** | Cascade hold marker TTL ≥ CASCADE_HOLD_TTL_SECONDS; set via `SetNX` (never resets a live TTL) | `valkey.Cache.SetNX` |
+| **TENANT-GATE-1** | Suspended/trial_expired tenants receive only billing + tenant + auth notification types | `RouterService.process` |
+| **USER-GATE-1** | Only active users receive delivery rows | `RouterService.buildDeliveries` |
+| Sole writer | This service is the **only** writer for `notifications`, `notification_deliveries`, `outbox_events`, `processed_events` in the Notification domain | Schema ownership, CI scripts |
+| No cross-tenant access | `ENABLE ROW LEVEL SECURITY` + `FORCE ROW LEVEL SECURITY` + GUC binding (RLS-1..RLS-6) | PostgreSQL + `pgcommon.GUCSetFromContext` |
+| Cache never source of truth | Every read path falls through to Postgres on a Valkey miss/timeout/outage (CACHE-2/CACHE-9) | `valkey.Cache` timeout options |
+| No raw DB connections | Every pool must be constructed via `pgcommon.NewPool`; `database/sql`, `pgxpool.New*`, `pgx.Connect` banned repo-wide | `golangci-lint` `forbidigo`, CI `check-database-access.sh` |
+| No hand-rolled outbox SQL | Every `outbox_events` mutation goes through `platform-events`; no raw SQL against `outbox_events` or `processed_events` | CI `check-outbox-access.sh` |
+| No SDK outside cmd | SNS/SQS SDK import restricted to `cmd/router/main.go`; all publish/consume goes through platform-events | CI `check-forbidden-events-bypass.sh` |
+
+---
+
+## Cache strategy
+
+Valkey is **advisory-only** (CACHE-2/CACHE-9) end to end — a miss, timeout, or outage always falls through to Postgres or the owning upstream service; it never becomes the source of truth for a request. `valkey.New` hardcodes tight timeouts (100 ms dial, 50 ms read/write) rather than reading an env var, on the theory that a slow cache must degrade to a fast miss, not stall the event-processing loop.
+
+**Key families:**
+
+| Key | Pattern | Operation | TTL | Purpose |
+|---|---|---|---|---|
+| `notif:tenant:{tenantID}` | Per-tenant | Get/Set | 300 s | Tenant status + settings (IAM I-17 response); TENANT-GATE-1 fast path |
+| `notif:roster:{tenantID}:{role}` | Per-tenant per-role | Get/Set | 60 s | Role-based member list (IAM I-21); recipient resolution |
+| `notif:contact:{userID}` | Per-user | Get/Set | 300 s | User contact info + locale (User Profile); evicted on UserUpdated |
+| `notif:prefs:{userID}` | Per-user | Get/Set | 60 s | Per-channel preferences (User Profile); evicted on UserUpdated |
+| `notif:billing-contact:{tenantID}` | Per-tenant | Get/Set | 300 s | KMS-encrypted billing contact address (Billing B-I2) |
+| `notif:user-tenants:{userID}` | Per-user | Get/Set | 60 s | Tenant list for user (IAM I-8); user-event consumers carry no tenant_id |
+| `notif:cascade:{tenantID}:{userID}` | Per-tenant per-user | SetNX | CASCADE_HOLD_TTL | Cascade-hold marker (HOLD-1/HOLD-2); concurrent MembershipRevoked events do not reset a live TTL |
+| `notif:unread:{tenantID}:{userID}` | Per-tenant per-user | Incr | None (no TTL) | Unread notification counter; incremented after WriteTx; self-corrects via notification-api read path |
+| `notif:dedup:defer:{tenantID}:{workflowInstanceID}:{deptID}` | Per-workflow | SetNX | 7 days | WorkflowTaskDeferred marker; reclassifies a subsequent WorkflowTaskCreated (DEDUP-2, CACHE-4) |
+
+**Failure invariants (CACHE-9 / FAIL-2):**
+- A Valkey outage costs one extra round-trip to the upstream (Postgres or HTTP peer) per event; the binary's `/metrics` endpoint stays up and reports `cache_errors_total` incrementing rather than crashing.
+- Tight 100 ms dial / 50 ms read-write timeouts are intentional — a hanging Valkey connection must time out in milliseconds, not stall an entire SQS event processing cycle.
+- Failed `Incr` on `notif:unread` is non-fatal and logged; notification-api's read path corrects the counter on the next mark-read request.
+- `notif:cascade` uses `SetNX` (not `Set`) so two concurrent `MembershipRevoked` events for the same user do not race to reset each other's TTL — the first caller sets the marker and the second gets `false` without touching the TTL (HOLD-2).
+
+---
+
+## Concurrency
+
+This service has no `record_version` optimistic-locking rows — it never updates business state (notification-api owns that path). Its concurrency guarantees are:
+
+**DEDUP-1 — inbox claim race.** Two concurrent SQS deliveries of the same message call `inbox.Store.Process` simultaneously. `processed_events` has a composite PK `(event_id, consumer)` with an `ON CONFLICT DO NOTHING` insert as the first statement in the transaction. The first caller commits; the second sees `RowsAffected() == 0` and returns `duplicate=true` without calling `fn` — the event is silently acked, and `processed_events_duplicates_total` increments. This is the only locking mechanism for per-event deduplication.
+
+**COLLAPSE-2 — collapse detection under concurrency.** `NotificationRepository.FindForCollapse` uses `SELECT ... FOR UPDATE` on the `notifications` row for the matching `(tenant_id, user_id, collapse_key)` within the collapse window before deciding insert-or-update. Two concurrent events with the same collapse key cannot both pass the check and both insert — the second sees the row locked, waits, then collapses against the first's committed row, correctly incrementing `collapse_count`.
+
+**IDEMP-1/2 — deterministic IDs.** `notifications.id = UUIDv5(sourceEventID, userID, typeCode)` and `notification_deliveries.id = UUIDv5(notificationID, channel, targetRef)` mean two concurrent inserts for the same input produce the same PK. The `ON CONFLICT DO NOTHING` guard ensures the second insert is a no-op rather than an error — both paths commit cleanly.
+
+**HOLD-1/2 — cascade hold marker.** `valkey.Cache.SetNX` is atomic at the Valkey level: exactly one concurrent `MembershipRevoked` caller sets the marker and wins the TTL; subsequent callers get `false` and proceed without resetting the TTL. There is no Postgres-level lock involved in the cascade-hold path — the Valkey atomic primitive is the sole concurrency control.
+
+---
+
+## Failure domains
+
+**Consistency invariants:**
+- **CONS-1** — Business write + outbox event commit together in one `inbox.Store.Process` transaction; no event without a notification row, no committed notification without an event (ATOMIC-1).
+- **CONS-2** — `wrapConnErr` classifies every connection-level failure into `domain.ErrDBUnavailable` before it reaches a consumer handler, so a transport blip is never mistaken for a business-rule rejection.
+- **CONS-3** — All 4 outbound HTTP calls (IAM Org/M, User Profile, Billing, Tender) happen **before** `inbox.ProcessOnce` opens the transaction — a slow upstream never holds a Postgres transaction open.
+- **CONS-4** — This service emits `NotificationCreated` / `*DeliveryRequested` events for downstream consumers; it never reaches into another service's tables. Cascade cleanup (cascade-hold expiry, delivery cancellation) is owned by `notification-jobs`.
+
+**Failure invariants:**
+- **FAIL-1** — A dependency failure never leaves partial local state. Every multi-step write is one `inbox.Store.Process` transaction; a failure at any step rolls back notification + delivery + outbox rows together.
+- **FAIL-2** — Cache failures degrade the event-processing latency only. A Valkey outage costs one extra round-trip per cache key; the binary continues processing events, and the `cache_errors_total` metric pages on a sustained outage. Failed `Incr` on the unread counter is non-fatal.
+- **FAIL-3** — Outbox delivery is at-least-once (SNS→SQS); `processed_events` makes consumption exactly-once at each consumer.
+- **FAIL-4** — The `processed-events-prune` CronJob is safe to re-run; it re-selects only rows older than the retention window.
+- **FAIL-5** — Missing tenant context fails closed. The app pool with no bound GUC returns 0 rows under RLS rather than leaking cross-tenant data.
+
+**Dependency degradation matrix** — all 4 outbound HTTP dependencies fail open:
+
+| Operation | Sync dependency | Posture | On failure |
+|---|---|---|---|
+| Recipient resolution (all events) | IAM Org/M (`IAMOrgMClient`) | fail-open | Degraded recipients; event still written with available data; `consumed_event_rejected_total{reason=iam_unavailable}` |
+| Contact resolution (email/push channel) | User Profile (`UserProfileClient`) | fail-open | Delivery row omitted for that channel; `deliveries_written_total{status=skipped}` |
+| Billing contact resolution (billing event types) | Billing (`BillingClient`) | fail-open | Billing contact delivery skipped; event written without billing-contact delivery row |
+| Tender notification context | Tender (`TenderClient`) | fail-open | Context fields empty; notification written with partial payload |
+| Schema validation at startup | Glue Schema Registry (via GlueCodec) | **fail-closed** | Binary exits on startup if any produced schema is not `AVAILABLE` in Glue; `make schema-verify` is the pre-deploy check |
+| Unread counter increment | Valkey | fail-open | `Incr` error logged, not propagated; counter corrects on next notification-api read |
+| Cascade-hold check | Valkey | fail-open (with DB fallback) | On Valkey miss, falls back to synchronous DB check for active cascade holds (§6.4) |
+
+---
+
+## Deployment
+
+### Container image — single binary
+
+| Binary | Path in image | Purpose |
+|---|---|---|
+| `notification-router` | `/router` | Single binary (`cmd/router`) — the image's `ENTRYPOINT`. Runs 9 SQS consumers, the outbox runner, and the metrics mux. No HTTP server, no REST routes, no migration logic. |
+
+Three-stage `Dockerfile`, every base image pinned to a SHA digest in `.docker-digests`: a `golang:1.26.12-alpine` builder; a `debian:bookworm-slim` `certs` stage that patches the CA bundle; and the `gcr.io/distroless/static-debian12:nonroot` runtime (no shell, non-root UID 65532). `api/asyncapi.yaml` is compiled in via `//go:embed asyncapi.yaml` for the same distroless reason.
+
+### Helm chart
+
+`deploy/helm/` renders one `Deployment` and one `CronJob`:
+
+- **Deployment:** HPA `minReplicas: 2` / `maxReplicas: 8`, CPU 70% / memory 75%. PDB `minAvailable: 1`. `terminationGracePeriodSeconds: 75` — `max(15 s SQS consumer drain, 30 s outbox drain) + 10 s pool drain + 5 s buffer`. Matches `main.go`'s shutdown ordering: every SQS consumer `Stop` in parallel → outbox runner `Stop` → background context cancel → `pool.DrainAndClose` → tracing/logger flush.
+- **`processed-events-prune` CronJob** (`0 4 * * *` daily): runs `inbox.Store.Prune` with 8-day retention (PE-1 — deliberately longer than SQS's 7-day maximum message lifetime). No other CronJobs — cascade-hold release and quota enforcement belong to `notification-jobs`.
+
+The Deployment always sets `RUN_MIGRATIONS=false`. Schema migrations are owned by `notification-common` and run by `notification-api`'s pre-install/pre-upgrade Helm hook. This service binary never runs migrations.
+
+### Graceful shutdown order
+
+```
+SIGTERM received
+├─ SQS consumers Stop (up to 15 s each — in-flight message processing completes)
+├─ Outbox runner Stop (up to 30 s — drain pending outbox_events)
+├─ Background context cancel
+└─ pool.DrainAndClose + sysPool.DrainAndClose (fresh 10 s budget)
+   └─ Tracing flush + logger sync
+```
+
+NetworkPolicy: `observability`-namespace Prometheus scrape on port 9090 only. No inbound HTTP traffic from outside the cluster — this service has no public or internal HTTP route.
+
+---
+
+## Testing strategy
+
+| Layer | Location | Docker | Notes |
+|---|---|---|---|
+| Unit | `test/unit/` | No | Fully isolated; `fakeXxx` stubs for all port interfaces. Covers `RouterService.ProcessEvent` branches, all consumer `Handle` paths, `processOnce`/`ackUnknown`, eventbus codec, metrics init. |
+| PostgreSQL / RLS | `test/postgres/` | Yes (testcontainers) | Real Postgres via testcontainers-go. Covers RLS-1..6 (`TestRLS_RouterService_NoCrossTenantLeak`), DEDUP-1 (`TestIDEMP_ConcurrentRace` — two goroutines race the same event), IDEMP-1/2, ATOMIC-1, COLLAPSE-1/2. |
+| Integration | `test/integration/` | Yes (testcontainers) | Full wire tests: `consumer.Handle → RouterService.ProcessEvent → InboxRepository.ProcessOnce → processed_events`. All 9 consumer queues (`TestWire_AllConsumers_UnknownEventType_AckedWithDedup`). Full Glue-codec/SNS path (`TestWire_AuthConsumer_PasswordReset_AtomicWrites`). |
+| Smoke | `.github/scripts/smoke-tests.sh` | Image only | CI-only: image size ≤ 100 MB + startup gate. Not a functional test. |
+
+**Canonical test cases** — do not break without a design conversation:
+
+- **`test/postgres/rls_test.go::TestRLS_RouterService_NoCrossTenantLeak`** — no cross-tenant GUC leak under a pooled PgBouncer backend (RLS-6). CI also greps for non-`LOCAL` `SET app.tenant_id`.
+- **`test/postgres/inbox_repository_test.go::TestIDEMP_ConcurrentRace`** — two goroutines race to claim the same event; exactly one must win (DEDUP-1).
+- **`test/postgres/notification_repository_test.go::TestNotifRepo_InsertOrCollapse_HappyPath`** — InsertOrCollapse inserts first row; replay hits `ON CONFLICT DO NOTHING` (IDEMP-1).
+- **`test/integration/wire_test.go::TestWire_AllConsumers_UnknownEventType_AckedWithDedup`** — all 9 consumer queues ack unknown event types and write `processed_events` (DEDUP-1).
+
+Coverage is measured over `./internal/...` and `./pkg/...` via `make cover-func`. `.github/scripts/coverage-gate.sh` defaults `COVERAGE_THRESHOLD` to **97%**; `validate-test.yml` enforces it on every PR.
+
+---
+
+## Consumer conformance checklist
+
+Before a downstream service subscribes to `notification.events` or `notification-dispatch` SNS topics, verify the following:
+
+**Decoding**
+- [ ] Strip the 18-byte Glue header (`[0x03][0x00][16-byte schema version UUID]`) before deserialising the envelope JSON, when the relevant Glue registry is configured. Without a header-stripping decoder (e.g. `events.GlueDecodeCodec`), every Glue-encoded message fails decode and ends in your DLQ.
+- [ ] Treat `dataschema` as the version matching the **publishing build's** embedded schema (resolved at startup), not the registry's latest — it changes only when a build with a changed schema is deployed.
+- [ ] Handle an unrecognised `event_type` gracefully (log + skip, not error) — new event types can be added to either topic without warning existing consumers.
+- [ ] Ignore unknown JSON fields in the payload — a Go `encoding/json` decoder does this by default; do not wrap it in `DisallowUnknownFields()`.
+
+**Envelope shape** (`api/asyncapi.yaml § components/schemas`)
+- [ ] `id` (UUID v7), `type`, `source`, `specversion`, `time`, `data`, `tenant_id` are required fields — treat `envelope.tenant_id` as authoritative, never a `tenant_id` inside `data`.
+- [ ] `dataschema`, `subject`, and `actor` are present-when-applicable.
+
+**Idempotency**
+- [ ] Record the envelope `id` against your own consumer name **before** committing any side-effect, mirroring this service's own `processed_events` composite PK `(event_id, consumer)` pattern.
+- [ ] Use an `ON CONFLICT DO NOTHING`-style insert — do not error on duplicate delivery, since SNS→SQS is at-least-once.
+
+**Ordering**
+- [ ] Do not assume SNS preserves delivery order. `NotificationCreated` and a later `NotificationRead` for the same notification can theoretically be redelivered out of order — handle via upsert-style projections, not insert-only.
+
+**Infrastructure**
+- [ ] Configure a DLQ on the SQS subscription queue with `maxReceiveCount ≤ 5`.
+- [ ] Enforce `aws:SourceArn` in the SQS queue resource policy against the correct SNS topic ARN.
+
+**Observability**
+- [ ] Emit a metric or alert on DLQ delivery — this service pages on `platform_dlq_messages_total` rate > 0 for its own intake queues.
+- [ ] Log the envelope `id` and `type` on every processed message for end-to-end traceability.
+
+---
+
+## Schema lifecycle
+
+`platform-schemagov` (`schema-gov`) governs `api/asyncapi.yaml` plus `internal/adapter/outbound/eventbus/schemas/*.json` — the **one** schema-governance workspace in this repo. `.github/workflows/schema-registry.yml` runs `extract → validate → enforce-lifecycle → diff` on a PR touching either path, and adds `register/changelog/metrics` on `main`. `schema-gov extract --check` in `validate-test.yml` catches drift between the hand-authored AsyncAPI spec and the embedded JSON Schema files on every PR, independent of the registry-touching workflow. `make schema-verify` is the local pre-deploy equivalent.
+
+**Two Glue registries** back the two SNS topics:
+- `notification-events` → `NotificationCreated`, `NotificationRead`, `NotificationDeliveryFailed`
+- `notification-dispatch` → `EmailDeliveryRequested`, `PushDeliveryRequested`, `SlackDeliveryRequested`, `TeamsDeliveryRequested`
+
+Each registry is independent — schemas registered to `notification-events` are not visible in `notification-dispatch` and vice versa. `GlueCodec` resolves produced schemas **by content** at startup (`GetSchemaByDefinition`) and caches the version UUID, so a build keeps stamping its own schema version even after a newer one is registered (a deploy of the new build advances the version forward). An unregistered definition fails startup with a preflight error.
+
+`freeze-watchdog.yml` runs quarterly to detect schemas frozen at `FROZEN` lifecycle state — a schema cannot be updated or deleted once frozen. `schema-prune.yml` runs quarterly to clean up `AVAILABLE` schemas no event type references.
+
+---
+
+## Threat model
+
+STRIDE analysis of `notification-router`. Every row is grounded in a real mechanism in this repo.
+
+| STRIDE | Threat | Component | Mitigation |
+|--------|--------|-----------|------------|
+| **Spoofing** | A forged SQS message carries a fake `tenant_id` to route notifications to the wrong tenant | SQS intake queues | SQS queue policies enforce `aws:SourceArn` — only the upstream SNS topic can deliver to this service's intake queues; `tenant_id` is taken from the **envelope** (gateway-injected, mesh-authenticated), not the payload `data` block |
+| **Spoofing** | A caller impersonates `notification-system` identity to bypass tenant scoping on outbound HTTP calls | outbound httpx clients | All 4 outbound clients present `notification-system` / `x-tenant-roles: notification-system` headers (mesh mTLS is the primary boundary); a compromised peer is out of this service's blast radius |
+| **Tampering** | Direct PostgreSQL write bypasses RLS and tenant isolation | PostgreSQL | `ENABLE ROW LEVEL SECURITY` + `FORCE ROW LEVEL SECURITY` + `REVOKE ALL FROM PUBLIC` on `notifications` and `notification_deliveries`; `notification_router` role is actively stripped of BYPASSRLS if ever found set (RLS-4) |
+| **Tampering** | A poison-pill message replays repeatedly, corrupting `processed_events` state | sqspipeline / InboxRepository | Schema-invalid messages are forwarded to the DLQ on first delivery (not retried); `processed_events` ON CONFLICT DO NOTHING means a replay is a no-op; `maxReceiveCount=5` DLQ policy bounds retries for transient failures |
+| **Tampering** | A `notification_deliveries` row is set to `status='held'` permanently, silently suppressing delivery | notification-jobs | Cascade-hold TTL (`CASCADE_HOLD_TTL_SECONDS`) expires the hold marker; `notification-jobs` cancels held deliveries after expiry — this service never reads held status back after the initial write |
+| **Repudiation** | A notification is written with no auditable actor or event source | All write paths | `actor`/`tenant_id`/`source_event_id` on every `notifications` row and outbox envelope; `processed_events` records every event ID; the outbox is an immutable ordered log keyed on `tenant_id/notification_id` (OUTBOX-2) |
+| **Information Disclosure** | Cross-tenant notification row read via missing or malformed GUC | PostgreSQL | `rls_check_tenant`/`app_tenant_id()` fail closed (`NULL` on any error) rather than open; `TestRLS_RouterService_NoCrossTenantLeak` covers the pooled-backend leakage case (RLS-6) |
+| **Information Disclosure** | A `notification_deliveries` row exposes KMS-encrypted `target_address_enc` to a caller without decryption rights | notification-api (reader) | `target_address_enc` is never read by this service after insertion — it is written (from Billing, encrypted before storage) and read only by notification-api and notification-dispatcher which hold the KMS decrypt policy |
+| **Information Disclosure** | Glue schema content exposes internal event payload shapes to unauthorized parties | Glue Schema Registry IAM | Glue registry access is restricted by the IAM policy in `deploy/iam/`; schemas are read-only to consumers and write-only to `notification-router`'s CI service role |
+| **Denial of Service** | A burst of events from one of the 9 intake queues starves the outbox runner or other consumers | SQS consumers + outbox runner | `OUTBOX_BATCH_SIZE` (50, `FOR UPDATE SKIP LOCKED`) bounds per-cycle work; each SQS consumer runs in a dedicated goroutine with its own receive loop — a slow consumer does not block others; `COLLAPSE_WINDOW_SECONDS` limits how many notifications one event type creates for a single user |
+| **Denial of Service** | A slow/hung Postgres query holds a pool connection for the full SQS visibility timeout | `PG_STATEMENT_TIMEOUT` (pgcommon `Config.StatementTimeout`) | Server-side `statement_timeout` releases the connection regardless of client behavior; a timed-out query rolls back the transaction and the SQS message becomes visible again for redelivery |
+| **Denial of Service** | A Valkey outage stalls every event processing cycle | `valkey.Cache` timeout options | 100 ms dial / 50 ms read-write timeouts are hardcoded (not configurable) — a slow Valkey must time out in milliseconds, not stall the entire processing loop (CACHE-9, FAIL-2) |
+| **Elevation of Privilege** | A SQS consumer writes to `notifications` without binding the GUC, escaping RLS | `pkg/requestctx.WithTenant` | `RouterService.ProcessEvent` calls `requestctx.WithTenant` before `inbox.ProcessOnce`; CI `check-database-access.sh` and the PreToolUse hook block any path that writes `SET app.tenant_id` without `LOCAL`; `TestRLS_RouterService_NoCrossTenantLeak` is a mandatory passing test |
+| **Elevation of Privilege** | A downstream consumer treats `NotificationCreated` as an authorization signal rather than a point-in-time fact | Downstream consumers | Consumer conformance checklist (above): events are at-least-once, may arrive out of order, and carry no access-control implication — a decision-critical access check must re-read authoritative state, not trust the event payload alone |
+
+**Out of scope (platform controls):** JWT issuance, MFA validation — owned by Keycloak. Email/push/Slack/Teams delivery — owned by notification-dispatcher. Channel credential management — owned by notification-api. Cascade-hold release and quota enforcement — owned by notification-jobs. AWS account-level IAM, VPC, SNS topic policies — owned by platform infrastructure.
+
+---
+
+## Developer tools
+
+This service has no HTTP server and therefore no Swagger UI. The developer-facing documentation surfaces are:
+
+| Resource | How to access | Purpose |
+|---|---|---|
+| `api/asyncapi.yaml` | Rendered by AsyncAPI Studio: `npx @asyncapi/cli start studio` | Interactive view of 7 produced events (NotificationCreated, NotificationRead, NotificationDeliveryFailed, Email/Push/Slack/TeamsDeliveryRequested) across 2 SNS topics and 9 consumed SQS queues |
+| `GET /asyncapi.yaml` | `curl http://localhost:9090/asyncapi.yaml` (embedded in binary via `//go:embed`) | Raw spec bytes; served from `/metrics` mux in non-production environments |
+| floci-ui | `http://localhost:4500` (after `make docker-up`) | Browse SNS topics, SQS queues + DLQs, Glue registries, schema versions; confirms events landed in the right queue |
+| Prometheus metrics | `http://localhost:9090/metrics` | Live Tier-1 `platform_*` and Tier-3 `notifications_notification_router_*` counters; use to verify event processing, duplicate rates, DLQ forwarding |
+
+**Key `make` targets for local development:**
+
+```bash
+make docker-up      # Start PG + PgBouncer + Valkey + floci (provisions both Glue registries + 7 schemas)
+make docker-down    # Stop containers
+make build          # Compile bin/notification-router
+make test-unit      # Unit tests only — no Docker required
+make test-postgres  # Postgres + RLS tests (testcontainers-go — Docker required)
+make test-integration # Full wire tests (Postgres + Valkey + floci — Docker required)
+make test-ci        # All layers with -race + 97% coverage gate (mirrors CI exactly)
+make schema-verify  # Pre-deploy: confirm all 7 produced schemas are AVAILABLE in Glue
+make lint           # golangci-lint (via go tool)
+make arch-lint      # go-arch-lint against .go-arch-lint.yml
+make cover-func     # Per-function coverage summary in terminal
+make cover          # HTML coverage report
+```
+
+**Floci initialisation:** `make docker-up` launches floci with `scripts/init-floci.sh` as a ready-hook. The script provisions: 2 SNS topics (`notification.events`, `notification-dispatch`), 9 intake queues + 9 DLQs, 9 subscriptions, 2 Glue registries, all 7 produced schemas. The floci healthcheck waits for `NotificationCreated` (one of the last schemas registered) before unblocking the `app:` service's `depends_on` gate — a shallow SNS-reachability check would pass ~10 s before Glue registration completes, crashing `GlueCodec`'s startup prefetch.
+
+`api/asyncapi.yaml` is compiled into the binary via `//go:embed asyncapi.yaml` in `api/embed.go` — it is not read from disk at runtime, for the same distroless-final-stage reason (the runtime image has no filesystem access outside `/router`).
 | **HOLD-1** | Cascade hold deliveries written as `held`; no dispatch outbox row | `RouterService.writeRecipient` |
