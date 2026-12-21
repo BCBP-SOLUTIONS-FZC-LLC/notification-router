@@ -127,10 +127,14 @@ help:
 	@echo "  make test-integration   - cross-layer integration tests (SNS/SQS/Glue via floci)"
 	@echo "  make test-smoke         - CI-only image gate: size <=100MB + startup-gate check"
 	@echo "  make race               - all tests with -race flag"
+	@echo "  make run                - start the binary locally (sources .env; requires docker-up first)"
+	@echo "  make docs-serve         - open AsyncAPI Studio for api/asyncapi.yaml (requires npx)"
 	@echo "  make build              - compile bin/notification-router"
 	@echo "  make cover              - coverage HTML report"
 	@echo "  make cover-func         - coverage summary by function"
 	@echo "  make ci                 - tidy + fmt-check + vet + lint + arch-lint + test-ci + build"
+	@echo "  make helm-check         - helm lint + template + kubeconform (mirrors validate-helm.yml)"
+	@echo "  make test-e2e           - end-to-end tests (requires Docker)"
 	@echo "  make trivy              - build the image and Trivy-scan it like CI (CRITICAL/HIGH/UNKNOWN, fixed only)"
 	@echo "  make godoc              - serve local godoc/pkgsite at http://localhost:8080"
 	@echo "  make pin-base-images    - fetch + pin SHA digests for Dockerfile base images"
@@ -307,6 +311,29 @@ race:
 	$(MAKE) -j3 _test-unit _test-postgres _test-integration
 
 # -----------------------------
+# RUN
+# -----------------------------
+
+# run: start notification-router locally (pure SQS consumer — no HTTP port for
+# user traffic). Sources .env so VALKEY_URL, SQS_* queue URLs, and all outbox
+# vars are picked up. Requires `make docker-up` first to have PG + Valkey +
+# floci running. The binary serves /metrics and /healthz on METRICS_PORT (9090).
+.PHONY: run
+run:
+	bash -c 'set -a && source .env && set +a && BUILD_VERSION=$(BUILD_VERSION) $(GO) run ./cmd/router'
+
+# docs-serve: render api/asyncapi.yaml in AsyncAPI Studio (browser-based).
+# notification-router has no REST API and therefore no Swagger UI — the only
+# documentation surface is the AsyncAPI spec for the 9 intake queues and 7
+# produced events. Requires npx (Node 18+): npm install -g @asyncapi/cli, or
+# run `npx @asyncapi/cli start studio` directly after `make docker-up`.
+.PHONY: docs-serve
+docs-serve:
+	@echo "Opening AsyncAPI Studio at http://localhost:3000"
+	@echo "  api/asyncapi.yaml — 9 intake queues, 7 produced events"
+	npx @asyncapi/cli start studio api/asyncapi.yaml
+
+# -----------------------------
 # BUILD
 # -----------------------------
 
@@ -338,6 +365,21 @@ docker-down:
 
 .PHONY: ci
 ci: tidy fmt-check vet lint arch-lint test-ci build
+
+# helm-check: lint, render all values combos, and kubeconform-validate the
+# Helm chart. Mirrors what validate-helm.yml runs in CI. Requires helm on PATH.
+# Run after any change to deploy/helm/.
+.PHONY: helm-check
+helm-check:
+	bash .github/scripts/helm-check.sh
+
+# test-e2e: end-to-end tests (build tag: e2e). Currently a placeholder;
+# real end-to-end coverage lives in test/integration/ where floci and
+# testcontainers-go provide the full infrastructure stack. Run once a
+# deployed environment is available.
+.PHONY: test-e2e
+test-e2e:
+	$(GO) test -tags=e2e -count=1 -timeout 300s -v ./test/e2e/...
 
 # -----------------------------
 # COVERAGE
