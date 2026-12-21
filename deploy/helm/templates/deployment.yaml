@@ -60,7 +60,7 @@ spec:
               protocol: TCP
           envFrom:
             - secretRef:
-                name: {{ .Values.envFromSecret.secretName }}
+                name: {{ include "notification-router.secretName" . }}
           env:
             {{- range $key, $val := .Values.env }}
             - name: {{ $key }}

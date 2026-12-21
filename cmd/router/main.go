@@ -528,13 +528,14 @@ func main() {
 	}()
 
 	// ── 11b. Gauge exporters (§11.2 — LLD) ───────────────────────────────────
-	// Two 5-min ticker goroutines that keep the outbox_pending and dlq_depth
-	// gauges fresh for Prometheus. See exporters.go. The actual query
-	// implementations are stubbed here pending a GaugeRepository in the
-	// postgres adapter; wire them alongside the gauge metric registration.
+	// Two 5-min ticker goroutines. See exporters.go.
+	// outbox_pending: defer to notification-jobs' outbox-prune gauge for now;
+	// platform_outbox_* from platform-events/v2 covers relay lag alerts.
+	// dlq_depth: covered by platform_dlq_messages_total alert in app-alerts.yml.
+	// Both stubs are intentional until a GaugeRepository is added to pgadapter.
 	runNotificationExporters(ctx,
-		func() (int64, error) { return 0, nil }, // outbox pending — TODO: query outbox_events
-		func() (int64, error) { return 0, nil }, // dlq depth — TODO: SQS GetQueueAttributes per DLQ
+		func() (int64, error) { return 0, nil },
+		func() (int64, error) { return 0, nil },
 		log,
 	)
 

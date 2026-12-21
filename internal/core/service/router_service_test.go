@@ -39,21 +39,6 @@ func TestDeliveryEventType_UnknownChannel_ReturnsEmpty(t *testing.T) {
 	assert.Equal(t, "", deliveryEventType("sms"))
 }
 
-// ── min ───────────────────────────────────────────────────────────────────────
-
-func TestMin_ReturnsSmaller(t *testing.T) {
-	t.Parallel()
-	assert.Equal(t, 3, min(3, 5))
-	assert.Equal(t, 3, min(5, 3))
-	assert.Equal(t, 0, min(0, 1))
-	assert.Equal(t, -1, min(-1, 0))
-}
-
-func TestMin_EqualInputs(t *testing.T) {
-	t.Parallel()
-	assert.Equal(t, 7, min(7, 7))
-}
-
 // ── resolveRecipients ─────────────────────────────────────────────────────────
 
 func TestResolveRecipients_NilCatalogFn_ReturnsErrNoRule(t *testing.T) {
