@@ -12,8 +12,8 @@ import (
 const membershipQueue = "membership-notification-q"
 
 // MembershipConsumer handles events from membership-notification-q
-// (iam.membership.events): DeptMembership*, TenantRole*, MembershipRevoked,
-// UserProvisioned.
+// (iam.membership.events): DepartmentMembership*, TenantRole*, MembershipRevoked,
+// UserProvisioned, MFAReset (admin reset variant).
 type MembershipConsumer struct {
 	svc *service.RouterService
 	log port.SlogStyleLogger
@@ -27,9 +27,9 @@ func NewMembershipConsumer(svc *service.RouterService, log port.Logger) *Members
 // Handle is the platform-events handler called once per SQS message.
 func (c *MembershipConsumer) Handle(ctx context.Context, env events.Envelope[json.RawMessage]) error {
 	switch env.Type {
-	case "DeptMembershipGranted", "DeptMembershipRevoked", "DeptMembershipLevelChanged",
+	case "DepartmentMembershipGranted", "DepartmentMembershipRevoked", "DepartmentMembershipLevelChanged",
 		"TenantRoleGranted", "TenantRoleRevoked",
-		"MembershipRevoked", "UserProvisioned":
+		"MembershipRevoked", "UserProvisioned", "MFAReset":
 		return processOnce(ctx, c.svc, c.log, membershipQueue, env)
 	default:
 		return ackUnknown(ctx, c.svc, c.log, membershipQueue, env)

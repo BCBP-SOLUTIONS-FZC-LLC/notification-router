@@ -42,6 +42,10 @@ type CatalogRule struct {
 	CollapseKey       string        // Go template string; empty means no collapse applies
 	CollapseWindow    time.Duration // per-type override; 0 means use COLLAPSE_WINDOW_SECONDS global
 	RecipientSelector RecipientSelector
+	// RecipientRole is the IAM I-21 role name used when RecipientSelector is
+	// SelectorRoleRoster (e.g. "tenant_owner", "tenant_admin", "tender_admin").
+	// Empty for all other selectors.
+	RecipientRole string
 	// InboxFalse: when true the notification row is written with
 	// read_at=now() and archived_at=now(), and NotificationCreated is not
 	// enqueued to the outbox. Used for access.removed_from_tenant,

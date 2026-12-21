@@ -131,6 +131,35 @@ groups:
             send emails/push/slack/teams for these notifications.
           runbook: "notification-router/outbox-dlq"
 
+      - alert: NotificationRouterOutboxLag
+        expr: |
+          histogram_quantile(0.95,
+            rate(notifications_notification_router_outbox_relay_lag_seconds_bucket[5m])
+          ) > 30
+        for: 5m
+        labels:
+          severity: warning
+          service: notification-router
+        annotations:
+          summary: "Notification router outbox relay lag p95 > 30s"
+          description: "The outbox runner is taking > 30s p95 to relay events from outbox_events to SNS. Check outbox runner health, Postgres load, and SNS connectivity."
+          runbook_url: "docs/observability/runbooks.md#outbox-lag"
+
+      - alert: NotificationRouterRecipientUnresolved
+        expr: |
+          rate(notifications_notification_router_recipient_unresolved_total[5m])
+          /
+          rate(notifications_notification_router_events_consumed_total{outcome="processed"}[5m])
+          > 0.05
+        for: 10m
+        labels:
+          severity: warning
+          service: notification-router
+        annotations:
+          summary: "Notification router recipient resolution failure rate > 5%"
+          description: "More than 5% of processed events are failing recipient resolution (zero eligible recipients). Check IAM I-21 connectivity and catalog rule configuration."
+          runbook_url: "docs/observability/runbooks.md#recipient-unresolved"
+
   # ── Schema Registry ───────────────────────────────────────────────────────────
   - name: notification_router_schema
     rules:

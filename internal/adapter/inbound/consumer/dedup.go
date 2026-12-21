@@ -17,7 +17,7 @@ import (
 // RunInTx closure (DEDUP-1). A domain.ErrDedup return means the event was
 // already processed — it is counted and silently acked. Any other error
 // is returned to platform-events for redelivery.
-func processOnce(ctx context.Context, svc *service.RouterService, log port.SlogStyleLogger, consumer string, env events.Envelope[json.RawMessage]) error {
+func processOnce(ctx context.Context, svc *service.RouterService, _ port.SlogStyleLogger, consumer string, env events.Envelope[json.RawMessage]) error {
 	err := svc.ProcessEvent(ctx, consumer, env)
 	if errors.Is(err, domain.ErrDedup) {
 		metrics.IncDuplicate(ctx, consumer, env.Type)

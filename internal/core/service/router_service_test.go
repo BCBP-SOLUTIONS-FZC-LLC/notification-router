@@ -141,19 +141,20 @@ func TestResolveRecipients_PayloadUserIDSelector_InvalidUUIDSubject(t *testing.T
 	assert.ErrorIs(t, err, domain.ErrUserGate)
 }
 
-func TestResolveRecipients_OtherSelector_ReturnsErrNoRule(t *testing.T) {
+func TestResolveRecipients_TenderContext_MissingTenderID_ReturnsErrUserGate(t *testing.T) {
 	t.Parallel()
 	rule := &domain.CatalogRule{
 		TypeCode:          "tender.received",
-		RecipientSelector: domain.SelectorTenderContext, // not yet implemented
+		RecipientSelector: domain.SelectorTenderContext,
 	}
 	svc := &RouterService{
 		catalogRuleFn: func(_ string) (*domain.CatalogRule, bool) { return rule, true },
 	}
+	// Payload without tender_id → tenderIDFromPayload fails → ErrUserGate
 	env := events.NewEnvelope("tender.received", "test", json.RawMessage(`{}`))
 
 	_, _, err := svc.resolveRecipients(context.Background(), uuid.New(), env)
-	assert.ErrorIs(t, err, domain.ErrNoRule)
+	assert.ErrorIs(t, err, domain.ErrUserGate)
 }
 
 // ── writeRecipient ────────────────────────────────────────────────────────────
@@ -336,7 +337,7 @@ func TestBuildDeliveries_InAppAlwaysAdded(t *testing.T) {
 	n := &domain.Notification{ID: uuid.New(), CreatedAt: time.Now()}
 	r := port.UserContact{UserID: uuid.New(), Status: "active"}
 
-	deliveries, err := svc.buildDeliveries(context.Background(), uuid.New(), r, rule, n, settings)
+	deliveries, err := svc.buildDeliveries(context.Background(), uuid.New(), r, rule, n, settings, false, false)
 
 	require.NoError(t, err)
 	require.Len(t, deliveries, 1)
@@ -355,7 +356,7 @@ func TestBuildDeliveries_EmailAdded_NotSuppressed(t *testing.T) {
 	n := &domain.Notification{ID: uuid.New(), CreatedAt: time.Now()}
 	r := port.UserContact{UserID: uuid.New(), Email: "user@example.com", Status: "active"}
 
-	deliveries, err := svc.buildDeliveries(context.Background(), uuid.New(), r, rule, n, settings)
+	deliveries, err := svc.buildDeliveries(context.Background(), uuid.New(), r, rule, n, settings, false, false)
 
 	require.NoError(t, err)
 	require.Len(t, deliveries, 1)
@@ -372,7 +373,7 @@ func TestBuildDeliveries_EmailSkipped_Suppressed(t *testing.T) {
 	n := &domain.Notification{ID: uuid.New(), CreatedAt: time.Now()}
 	r := port.UserContact{UserID: uuid.New(), Email: "suppressed@example.com", Status: "active"}
 
-	deliveries, err := svc.buildDeliveries(context.Background(), uuid.New(), r, rule, n, settings)
+	deliveries, err := svc.buildDeliveries(context.Background(), uuid.New(), r, rule, n, settings, false, false)
 	require.NoError(t, err)
 	assert.Empty(t, deliveries, "suppressed email must not produce a delivery row")
 }
@@ -387,7 +388,7 @@ func TestBuildDeliveries_EmailSkipped_EmptyAddress(t *testing.T) {
 	n := &domain.Notification{ID: uuid.New(), CreatedAt: time.Now()}
 	r := port.UserContact{UserID: uuid.New(), Email: "", Status: "active"} // no email
 
-	deliveries, err := svc.buildDeliveries(context.Background(), uuid.New(), r, rule, n, settings)
+	deliveries, err := svc.buildDeliveries(context.Background(), uuid.New(), r, rule, n, settings, false, false)
 	require.NoError(t, err)
 	assert.Empty(t, deliveries)
 }
@@ -404,7 +405,7 @@ func TestBuildDeliveries_PushAdded(t *testing.T) {
 	n := &domain.Notification{ID: uuid.New(), CreatedAt: time.Now()}
 	r := port.UserContact{UserID: uuid.New(), Status: "active"}
 
-	deliveries, err := svc.buildDeliveries(context.Background(), uuid.New(), r, rule, n, settings)
+	deliveries, err := svc.buildDeliveries(context.Background(), uuid.New(), r, rule, n, settings, false, false)
 	require.NoError(t, err)
 	require.Len(t, deliveries, 1)
 	assert.Equal(t, domain.ChannelPush, deliveries[0].Channel)
@@ -421,7 +422,7 @@ func TestBuildDeliveries_ChannelNotEnabled_Skipped(t *testing.T) {
 	n := &domain.Notification{ID: uuid.New(), CreatedAt: time.Now()}
 	r := port.UserContact{UserID: uuid.New(), Status: "active"}
 
-	deliveries, err := svc.buildDeliveries(context.Background(), uuid.New(), r, rule, n, settings)
+	deliveries, err := svc.buildDeliveries(context.Background(), uuid.New(), r, rule, n, settings, false, false)
 	require.NoError(t, err)
 	assert.Empty(t, deliveries, "push must be skipped when not in enabled channels")
 }

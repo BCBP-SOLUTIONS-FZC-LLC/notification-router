@@ -14,7 +14,7 @@ import (
 const authQueue = "auth-notification-q"
 
 // AuthConsumer handles events from auth-notification-q (iam.auth.events):
-// PasswordReset, MFAEnrolled, AccountLockedOut.
+// PasswordReset, MFAEnrolled, MFAReset, AccountLockedOut.
 type AuthConsumer struct {
 	svc *service.RouterService
 	log port.SlogStyleLogger
@@ -28,7 +28,7 @@ func NewAuthConsumer(svc *service.RouterService, log port.Logger) *AuthConsumer 
 // Handle is the platform-events handler called once per SQS message.
 func (c *AuthConsumer) Handle(ctx context.Context, env events.Envelope[json.RawMessage]) error {
 	switch env.Type {
-	case "PasswordReset", "MFAEnrolled", "AccountLockedOut":
+	case "PasswordReset", "MFAEnrolled", "MFAReset", "AccountLockedOut":
 		return processOnce(ctx, c.svc, c.log, authQueue, env)
 	default:
 		return ackUnknown(ctx, c.svc, c.log, authQueue, env)

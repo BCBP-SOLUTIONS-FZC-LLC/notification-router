@@ -45,7 +45,7 @@ func TestBuildDeliveries_TargetResolveError_WithLogger(t *testing.T) {
 	n := &domain.Notification{ID: uuid.New(), CreatedAt: time.Now()}
 	r := port.UserContact{UserID: uuid.New(), Status: "active"}
 
-	deliveries, err := svc.buildDeliveries(context.Background(), uuid.New(), r, rule, n, settings)
+	deliveries, err := svc.buildDeliveries(context.Background(), uuid.New(), r, rule, n, settings, false, false)
 
 	require.NoError(t, err, "target resolution error must be non-fatal (skips channel)")
 	assert.Empty(t, deliveries, "failed channel must produce no delivery row")

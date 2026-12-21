@@ -12,7 +12,9 @@ import (
 const tenantQueue = "tenant-notification-q"
 
 // TenantConsumer handles events from tenant-notification-q
-// (iam.tenant.events): TrialStarted, TenantSuspended, TenantReactivated.
+// (iam.tenant.events): TrialStarted, TrialExpired, TenantSuspended,
+// TenantReactivated, TenantCreated, TenantConverted, DirectPaidSignup,
+// TenantSettingChanged.
 type TenantConsumer struct {
 	svc *service.RouterService
 	log port.SlogStyleLogger
@@ -26,7 +28,9 @@ func NewTenantConsumer(svc *service.RouterService, log port.Logger) *TenantConsu
 // Handle is the platform-events handler called once per SQS message.
 func (c *TenantConsumer) Handle(ctx context.Context, env events.Envelope[json.RawMessage]) error {
 	switch env.Type {
-	case "TrialStarted", "TenantSuspended", "TenantReactivated":
+	case "TrialStarted", "TrialExpired",
+		"TenantCreated", "TenantSuspended", "TenantReactivated",
+		"TenantConverted", "DirectPaidSignup", "TenantSettingChanged":
 		return processOnce(ctx, c.svc, c.log, tenantQueue, env)
 	default:
 		return ackUnknown(ctx, c.svc, c.log, tenantQueue, env)

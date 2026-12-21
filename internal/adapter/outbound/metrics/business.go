@@ -93,6 +93,26 @@ var (
 	// (get, set, setnx, del, incr). Every one degrades to a Postgres read or
 	// skipped write; a sustained non-zero rate means the cache is down.
 	CacheErrors *prometheus.CounterVec
+
+	// RecipientUnresolvedTotal counts events where recipient resolution returned
+	// zero eligible recipients. Labels: type_code, reason.
+	RecipientUnresolvedTotal *prometheus.CounterVec
+
+	// HoldCreatedTotal counts cascade-held deliveries written (HOLD-1).
+	// Labels: type_code.
+	HoldCreatedTotal *prometheus.CounterVec
+
+	// OutboxRelayPublishedTotal counts events published by the outbox runner.
+	// Labels: event_type, topic.
+	OutboxRelayPublishedTotal *prometheus.CounterVec
+
+	// OutboxRelayLagSeconds observes the time between outbox row creation and
+	// publish (the relay lag SLO: p99 ≤ 5 s).
+	OutboxRelayLagSeconds *prometheus.HistogramVec
+
+	// ConsumerStallTotal counts increments when a consumer has not polled
+	// successfully for more than 2× SQS_QUEUE_DEPTH_INTERVAL. Labels: queue.
+	ConsumerStallTotal *prometheus.CounterVec
 )
 
 var (
@@ -196,6 +216,36 @@ func registerServiceMetrics() {
 		"notifications_notification_router_cache_errors_total",
 		"Total failed Valkey cache operations (excludes cache misses).",
 		"operation"))
+
+	RecipientUnresolvedTotal = mustTier3(gincommon.NewCounterVec(nil,
+		"notifications_notification_router_recipient_unresolved_total",
+		"Events where recipient resolution returned zero eligible recipients",
+		"type_code", "reason",
+	))
+
+	HoldCreatedTotal = mustTier3(gincommon.NewCounterVec(nil,
+		"notifications_notification_router_hold_created_total",
+		"Delivery rows written with status=held (cascade hold HOLD-1)",
+		"type_code",
+	))
+
+	OutboxRelayPublishedTotal = mustTier3(gincommon.NewCounterVec(nil,
+		"notifications_notification_router_outbox_relay_published_total",
+		"Events published by the outbox runner to SNS",
+		"event_type", "topic",
+	))
+
+	OutboxRelayLagSeconds = mustTier3Hist(gincommon.NewHistogramVec(nil,
+		"notifications_notification_router_outbox_relay_lag_seconds",
+		"Outbox relay lag: time between row created_at and SNS publish",
+		[]float64{0.1, 0.5, 1, 2, 5, 10},
+	))
+
+	ConsumerStallTotal = mustTier3(gincommon.NewCounterVec(nil,
+		"notifications_notification_router_consumer_stall_total",
+		"Consumer stall increments (> 2× SQS_QUEUE_DEPTH_INTERVAL without poll)",
+		"queue",
+	))
 }
 
 // mustTier3 panics on any registration error. Tier-3 metrics are
@@ -206,6 +256,15 @@ func mustTier3[C prometheus.Collector](c C, err error) C {
 		panic("metrics: register tier-3 collector: " + err.Error())
 	}
 	return c
+}
+
+// mustTier3Hist is mustTier3 specialised for HistogramVec, following the same
+// panic-on-error semantics.
+func mustTier3Hist(h *prometheus.HistogramVec, err error) *prometheus.HistogramVec {
+	if err != nil {
+		panic("metrics: register tier-3 histogram: " + err.Error())
+	}
+	return h
 }
 
 // ── Nil-safe helpers ─────────────────────────────────────────────────────────
@@ -276,6 +335,41 @@ func IncCacheError(op string) {
 func ObserveDependencyCall(targetService, endpoint string, seconds float64) {
 	if DependencyCallDurationSeconds != nil {
 		DependencyCallDurationSeconds.WithLabelValues(targetService, endpoint).Observe(seconds)
+	}
+}
+
+// IncRecipientUnresolved increments RecipientUnresolvedTotal.
+func IncRecipientUnresolved(typeCode, reason string) {
+	if RecipientUnresolvedTotal != nil {
+		RecipientUnresolvedTotal.WithLabelValues(typeCode, reason).Inc()
+	}
+}
+
+// IncHoldCreated increments HoldCreatedTotal.
+func IncHoldCreated(typeCode string) {
+	if HoldCreatedTotal != nil {
+		HoldCreatedTotal.WithLabelValues(typeCode).Inc()
+	}
+}
+
+// IncOutboxRelayPublished increments OutboxRelayPublishedTotal.
+func IncOutboxRelayPublished(eventType, topic string) {
+	if OutboxRelayPublishedTotal != nil {
+		OutboxRelayPublishedTotal.WithLabelValues(eventType, topic).Inc()
+	}
+}
+
+// ObserveOutboxRelayLag records one outbox relay duration.
+func ObserveOutboxRelayLag(seconds float64) {
+	if OutboxRelayLagSeconds != nil {
+		OutboxRelayLagSeconds.WithLabelValues().Observe(seconds)
+	}
+}
+
+// IncConsumerStall increments ConsumerStallTotal.
+func IncConsumerStall(queue string) {
+	if ConsumerStallTotal != nil {
+		ConsumerStallTotal.WithLabelValues(queue).Inc()
 	}
 }
 

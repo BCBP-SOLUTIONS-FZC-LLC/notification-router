@@ -102,6 +102,14 @@ type UserContact struct {
 	// A missing key means the user has not explicitly set a preference; the
 	// preference_service falls back to the catalog rule's DefaultChannels.
 	Preferences map[domain.Channel]bool
+
+	// TargetAddressEnc holds the KMS-encrypted address for non-user address
+	// recipients (e.g. billing contacts resolved via SelectorBillingContact).
+	// It is nil for all normal user contacts resolved from IAM/User Profile.
+	// When non-nil the router writes this directly into target_address_enc on
+	// the email delivery row without further encryption (the billing service
+	// already encrypts with the notification KMS key).
+	TargetAddressEnc []byte
 }
 
 // BillingClient is the port for the billing-service B-I2 billing contact

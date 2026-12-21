@@ -13,7 +13,8 @@ const workflowQueue = "wf-workflow-notification-q"
 
 // WorkflowConsumer handles events from wf-workflow-notification-q
 // (wf-workflow-events): WorkflowTaskCreated, WorkflowTaskReassigned,
-// WorkflowTaskSLABreached, WorkflowTaskFinished, WorkflowTaskDeferred.
+// WorkflowTaskSlaWarning, WorkflowTaskSlaBreached, WorkflowInstanceFinished,
+// WorkflowTaskDeferred.
 type WorkflowConsumer struct {
 	svc *service.RouterService
 	log port.SlogStyleLogger
@@ -28,7 +29,8 @@ func NewWorkflowConsumer(svc *service.RouterService, log port.Logger) *WorkflowC
 func (c *WorkflowConsumer) Handle(ctx context.Context, env events.Envelope[json.RawMessage]) error {
 	switch env.Type {
 	case "WorkflowTaskCreated", "WorkflowTaskReassigned",
-		"WorkflowTaskSLABreached", "WorkflowTaskFinished", "WorkflowTaskDeferred":
+		"WorkflowTaskSlaWarning", "WorkflowTaskSlaBreached",
+		"WorkflowInstanceFinished", "WorkflowTaskDeferred":
 		return processOnce(ctx, c.svc, c.log, workflowQueue, env)
 	default:
 		return ackUnknown(ctx, c.svc, c.log, workflowQueue, env)

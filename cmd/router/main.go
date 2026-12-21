@@ -8,6 +8,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -467,6 +468,53 @@ func main() {
 	// without also granting it access to the message-bus surface.
 	metricsMux := http.NewServeMux()
 	metricsMux.Handle("/metrics", gincommon.MetricsHandler())
+
+	// /healthz — liveness probe used by Kubernetes. Checks app Postgres pool and
+	// Valkey. Pool check uses a 2-second deadline; Valkey uses a 1-second deadline.
+	// A healthy response is 200 {"status":"ok"}; unhealthy is 503 {"status":"degraded","checks":{...}}.
+	metricsMux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {
+		type checkResult struct {
+			Status string `json:"status"`
+			Error  string `json:"error,omitempty"`
+		}
+		type response struct {
+			Status string                 `json:"status"`
+			Checks map[string]checkResult `json:"checks,omitempty"`
+		}
+
+		checks := make(map[string]checkResult)
+		healthy := true
+
+		hctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+		defer cancel()
+
+		hs := pool.Health(hctx)
+		if !hs.Healthy {
+			checks["postgres"] = checkResult{Status: "fail", Error: "pool health check failed"}
+			healthy = false
+		} else {
+			checks["postgres"] = checkResult{Status: "ok"}
+		}
+
+		if err := cache.Health(hctx); err != nil {
+			// Valkey failure is degraded, not down — pool still serves requests.
+			checks["valkey"] = checkResult{Status: "degraded", Error: err.Error()}
+		} else {
+			checks["valkey"] = checkResult{Status: "ok"}
+		}
+
+		resp := response{Checks: checks}
+		if healthy {
+			resp.Status = "ok"
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusOK)
+		} else {
+			resp.Status = "degraded"
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusServiceUnavailable)
+		}
+		_ = json.NewEncoder(w).Encode(resp)
+	})
 	metricsServer := &http.Server{
 		Addr:              ":" + envOr("METRICS_PORT", "9090"),
 		Handler:           metricsMux,
