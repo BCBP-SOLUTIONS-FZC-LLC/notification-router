@@ -93,3 +93,28 @@ func TestObserveDependencyCall_NilSafe(t *testing.T) {
 	t.Parallel()
 	assert.NotPanics(t, func() { ObserveDependencyCall("iam", "get_tenant_status", 0.025) })
 }
+
+func TestIncRecipientUnresolved_NilSafe(t *testing.T) {
+	t.Parallel()
+	assert.NotPanics(t, func() { IncRecipientUnresolved("security.password_changed", "no_roster") })
+}
+
+func TestIncHoldCreated_NilSafe(t *testing.T) {
+	t.Parallel()
+	assert.NotPanics(t, func() { IncHoldCreated("access.removed_from_tenant") })
+}
+
+func TestIncOutboxRelayPublished_NilSafe(t *testing.T) {
+	t.Parallel()
+	assert.NotPanics(t, func() { IncOutboxRelayPublished("NotificationCreated", "notification.events") })
+}
+
+func TestObserveOutboxRelayLag_NilSafe(t *testing.T) {
+	t.Parallel()
+	assert.NotPanics(t, func() { ObserveOutboxRelayLag(0.5) })
+}
+
+func TestIncConsumerStall_NilSafe(t *testing.T) {
+	t.Parallel()
+	assert.NotPanics(t, func() { IncConsumerStall("auth-notification-q") })
+}

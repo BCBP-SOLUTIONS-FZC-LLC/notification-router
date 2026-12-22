@@ -66,6 +66,11 @@ func TestRegister_AllCollectorsNonNil(t *testing.T) {
 	assert.NotNil(t, TenantGateTotal)
 	assert.NotNil(t, UserGateTotal)
 	assert.NotNil(t, CacheErrors)
+	assert.NotNil(t, RecipientUnresolvedTotal)
+	assert.NotNil(t, HoldCreatedTotal)
+	assert.NotNil(t, OutboxRelayPublishedTotal)
+	assert.NotNil(t, OutboxRelayLagSeconds)
+	assert.NotNil(t, ConsumerStallTotal)
 }
 
 // ── Inc* helpers — non-nil branch ─────────────────────────────────────────────
@@ -125,4 +130,29 @@ func TestUnknownEventAcknowledged_NonNil(t *testing.T) {
 	assert.NotPanics(t, func() {
 		UnknownEventAcknowledged.WithLabelValues("SomeUnknownEvent").Inc()
 	})
+}
+
+func TestIncRecipientUnresolved_NonNil(t *testing.T) {
+	initForTest(t)
+	assert.NotPanics(t, func() { IncRecipientUnresolved("security.password_changed", "no_roster") })
+}
+
+func TestIncHoldCreated_NonNil(t *testing.T) {
+	initForTest(t)
+	assert.NotPanics(t, func() { IncHoldCreated("access.removed_from_tenant") })
+}
+
+func TestIncOutboxRelayPublished_NonNil(t *testing.T) {
+	initForTest(t)
+	assert.NotPanics(t, func() { IncOutboxRelayPublished("NotificationCreated", "notification.events") })
+}
+
+func TestObserveOutboxRelayLag_NonNil(t *testing.T) {
+	initForTest(t)
+	assert.NotPanics(t, func() { ObserveOutboxRelayLag(0.5) })
+}
+
+func TestIncConsumerStall_NonNil(t *testing.T) {
+	initForTest(t)
+	assert.NotPanics(t, func() { IncConsumerStall("auth-notification-q") })
 }

@@ -70,3 +70,32 @@ func TestMustTier3_NonNilError_Panics(t *testing.T) {
 		})
 	})
 }
+
+// ── mustTier3Hist ─────────────────────────────────────────────────────────────
+
+func TestMustTier3Hist_NilError_ReturnsHistogram(t *testing.T) {
+	t.Parallel()
+	hv := prometheus.NewHistogramVec(prometheus.HistogramOpts{
+		Name:    "must_tier3_hist_total",
+		Help:    "h",
+		Buckets: prometheus.DefBuckets,
+	}, []string{})
+	result := mustTier3Hist(hv, nil)
+	require.NotNil(t, result)
+	assert.Same(t, hv, result)
+}
+
+func TestMustTier3Hist_NonNilError_Panics(t *testing.T) {
+	t.Parallel()
+	hv := prometheus.NewHistogramVec(prometheus.HistogramOpts{
+		Name:    "must_tier3_hist_err_total",
+		Help:    "h",
+		Buckets: prometheus.DefBuckets,
+	}, []string{})
+	assert.Panics(t, func() {
+		mustTier3Hist(hv, prometheus.AlreadyRegisteredError{
+			ExistingCollector: hv,
+			NewCollector:      hv,
+		})
+	})
+}

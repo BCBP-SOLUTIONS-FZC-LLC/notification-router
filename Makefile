@@ -38,11 +38,15 @@ ALL_TEST_TAGS := integration
 # White-box (package-internal) tests included in unit runs.
 TEST_INTERNAL_PKGS := ./cmd/router/... \
                       ./internal/adapter/inbound/consumer/... \
+                      ./internal/adapter/outbound/billing/... \
                       ./internal/adapter/outbound/eventbus/... \
-                      ./internal/adapter/outbound/postgres/... \
-                      ./internal/adapter/outbound/valkey/... \
                       ./internal/adapter/outbound/httpx/... \
+                      ./internal/adapter/outbound/iamorgm/... \
                       ./internal/adapter/outbound/metrics/... \
+                      ./internal/adapter/outbound/postgres/... \
+                      ./internal/adapter/outbound/tender/... \
+                      ./internal/adapter/outbound/userprofile/... \
+                      ./internal/adapter/outbound/valkey/... \
                       ./internal/core/port/... \
                       ./internal/core/service/... \
                       ./pkg/...
