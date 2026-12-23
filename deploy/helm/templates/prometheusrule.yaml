@@ -1,0 +1,194 @@
+{{- if .Values.serviceMonitor.enabled }}
+# PrometheusRule for notification-router.
+#
+# Alert naming convention: NotificationRouter<Subject>.
+# Metric sources:
+#   - Tier-1 platform_* metrics: emitted by platform-events/v2 (DLQ, dedup)
+#   - Tier-3 notification_router_* metrics: emitted by this service's
+#     internal/adapter/outbound/metrics package
+#
+# Runbooks: docs/observability/runbooks.md
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: {{ include "notification-router.fullname" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "notification-router.labels" . | nindent 4 }}
+    {{- with .Values.serviceMonitor.additionalLabels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+spec:
+  groups:
+    - name: notification-router.availability
+      rules:
+        # ── NotificationRouterDown ──────────────────────────────────────────────
+        # Fires when no up=1 series has been scraped for this service in the
+        # past 2 minutes. A missing up metric means the pod is gone, the Service
+        # endpoint has been removed, or scraping has broken — all require
+        # immediate attention because the SQS consumers have stopped draining
+        # the intake queues.
+        - alert: NotificationRouterDown
+          expr: |
+            absent(up{job="{{ include "notification-router.fullname" . }}"} == 1)
+          for: 2m
+          labels:
+            severity: critical
+            service: notification-router
+            domain: notifications
+          annotations:
+            summary: "notification-router is down"
+            description: >
+              No healthy notification-router pod has been scraped for more than
+              2 minutes. SQS intake queues (auth, membership, tenant, user,
+              delegation, workflow, tender, billing, llm) are not being consumed.
+              Check pod status and recent events in namespace {{ "{{" }} $labels.namespace {{ "}}" }}.
+            runbook_url: "https://github.com/BCBP-SOLUTIONS-FZC-LLC/notification-router/blob/main/docs/observability/runbooks.md#notificationrouterdown"
+
+        # ── NotificationRouterReplicasMissing ───────────────────────────────────
+        # Fires when fewer than 2 ready replicas are available for 5 minutes.
+        # In prod the HPA sets minReplicas=2; dropping below that means a node
+        # failure or scheduling issue has not been auto-healed and event
+        # processing throughput is degraded.
+        - alert: NotificationRouterReplicasMissing
+          expr: |
+            kube_deployment_status_replicas_ready{
+              namespace="{{ .Release.Namespace }}",
+              deployment="{{ include "notification-router.fullname" . }}"
+            } < 2
+          for: 5m
+          labels:
+            severity: warning
+            service: notification-router
+            domain: notifications
+          annotations:
+            summary: "notification-router has fewer than 2 ready replicas"
+            description: >
+              Only {{ "{{" }} $value {{ "}}" }} ready replica(s) are available for notification-router
+              in namespace {{ "{{" }} $labels.namespace {{ "}}" }}. Production requires at least 2
+              for HA and node-failure tolerance. Check the HPA status and node
+              scheduler events.
+            runbook_url: "https://github.com/BCBP-SOLUTIONS-FZC-LLC/notification-router/blob/main/docs/observability/runbooks.md#notificationrouterreplicasmissing"
+
+    - name: notification-router.sqs
+      rules:
+        # ── NotificationRouterDLQBacklog ────────────────────────────────────────
+        # platform_dlq_messages_total (Tier-1, StatusCanonical) is incremented
+        # by platform-events/v2 each time a message is moved to the dead-letter
+        # queue. A sustained DLQ inflow means schema-invalid or permanently
+        # unprocessable messages are accumulating; left unattended they indicate
+        # data loss for notification recipients.
+        - alert: NotificationRouterDLQBacklog
+          expr: |
+            sum(rate(platform_dlq_messages_total{
+              service="notification-router"
+            }[5m])) > 0.1
+          for: 5m
+          labels:
+            severity: warning
+            service: notification-router
+            domain: notifications
+          annotations:
+            summary: "notification-router is sending messages to DLQ at an elevated rate"
+            description: >
+              platform_dlq_messages_total rate is {{ "{{" }} $value | humanize {{ "}}" }} msg/s over the
+              last 5 minutes. Messages moved to DLQ are not delivered to
+              recipients. Inspect the DLQ for payload/schema errors. See
+              reason label for breakdown (schema_invalid, tenant_gate,
+              user_gate).
+            runbook_url: "https://github.com/BCBP-SOLUTIONS-FZC-LLC/notification-router/blob/main/docs/observability/runbooks.md#notificationrouterdlqbacklog"
+
+        # ── NotificationRouterDedupRate ─────────────────────────────────────────
+        # platform_duplicate_messages_total (Tier-1, StatusProposed) counts
+        # messages the inbox-claim (processed_events) deduplicated — legitimate
+        # SQS at-least-once redeliveries. A spike beyond 20 % of consumed
+        # messages suggests upstream is redelivering more than expected, which
+        # may indicate handler timeouts or visibility-timeout misconfiguration.
+        - alert: NotificationRouterDedupRate
+          expr: |
+            sum(rate(platform_duplicate_messages_total{
+              service="notification-router"
+            }[5m]))
+            /
+            sum(rate(notification_router_events_consumed_total{
+              service="notification-router"
+            }[5m])) > 0.20
+          for: 10m
+          labels:
+            severity: warning
+            service: notification-router
+            domain: notifications
+          annotations:
+            summary: "notification-router duplicate-message rate exceeds 20 %"
+            description: >
+              {{ "{{" }} $value | humanizePercentage {{ "}}" }} of consumed SQS messages are duplicates
+              (platform_duplicate_messages_total / notification_router_events_consumed_total).
+              A high dedup rate indicates SQS is redelivering messages faster
+              than they can be processed. Check SQS visibility timeout
+              (SQS_HANDLER_TIMEOUT) and consumer throughput.
+            runbook_url: "https://github.com/BCBP-SOLUTIONS-FZC-LLC/notification-router/blob/main/docs/observability/runbooks.md#notificationrouterdeduprate"
+
+        # ── NotificationRouterProcessingError ──────────────────────────────────
+        # notification_router_events_consumed_total{outcome!~"processed|dedup_skip|no_rule|collapse_absorbed"}
+        # tracks error outcomes (schema_invalid, tenant_gate, user_gate) on the
+        # SQS consumer handler. A high error fraction means events are not being
+        # projected to the notifications inbox.
+        - alert: NotificationRouterProcessingError
+          expr: |
+            sum(rate(notification_router_events_consumed_total{
+              service="notification-router",
+              outcome!~"processed|dedup_skip|no_rule|collapse_absorbed"
+            }[5m]))
+            /
+            sum(rate(notification_router_events_consumed_total{
+              service="notification-router"
+            }[5m])) > 0.05
+          for: 5m
+          labels:
+            severity: warning
+            service: notification-router
+            domain: notifications
+          annotations:
+            summary: "notification-router SQS consumer error rate exceeds 5 %"
+            description: >
+              Error outcomes (schema_invalid, tenant_gate, user_gate) account for
+              {{ "{{" }} $value | humanizePercentage {{ "}}" }} of consumed events over the last 5 minutes.
+              These events are not projected into the notifications inbox.
+              Inspect notification_router_events_consumed_total broken down by
+              outcome and queue labels for root cause.
+            runbook_url: "https://github.com/BCBP-SOLUTIONS-FZC-LLC/notification-router/blob/main/docs/observability/runbooks.md#notificationrouterprocessingerror"
+
+    - name: notification-router.outbox
+      rules:
+        # ── NotificationRouterOutboxStalled ─────────────────────────────────────
+        # The outbox runner (OUTBOX-1) must relay rows from outbox_events within
+        # seconds of insertion. notification_router_outbox_relay_lag_seconds
+        # tracks time between row creation and publish; a p95 above 30 s means
+        # NotificationCreated / *DeliveryRequested events are not reaching
+        # notification-dispatcher, so external channel deliveries (email, push,
+        # Slack, Teams) have stalled.
+        - alert: NotificationRouterOutboxStalled
+          expr: |
+            histogram_quantile(0.95,
+              sum by (le) (
+                rate(notification_router_outbox_relay_lag_seconds_bucket{
+                  service="notification-router"
+                }[5m])
+              )
+            ) > 30
+          for: 5m
+          labels:
+            severity: critical
+            service: notification-router
+            domain: notifications
+          annotations:
+            summary: "notification-router outbox relay p95 lag exceeds 30 s"
+            description: >
+              The p95 outbox relay lag is {{ "{{" }} $value | humanizeDuration {{ "}}" }}, exceeding the
+              30 s critical threshold (design target: ≤ 5 s). outbox_events rows
+              inserted by the write transaction (ATOMIC-1) are not being relayed
+              to the notification.events and notification-dispatch SNS topics,
+              blocking external channel deliveries. Check the outbox runner loop
+              (OUTBOX-1), Postgres connectivity, and SNS publish errors.
+            runbook_url: "https://github.com/BCBP-SOLUTIONS-FZC-LLC/notification-router/blob/main/docs/observability/runbooks.md#notificationrouteroutboxstalled"
+{{- end }}

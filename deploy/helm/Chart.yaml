@@ -1,0 +1,15 @@
+apiVersion: v2
+name: notification-router
+description: Notification Router — event-to-inbox projection engine for the Notification domain
+type: application
+version: 0.1.0-phase0
+appVersion: "0.1.0"
+kubeVersion: ">=1.28.0"
+keywords:
+  - notification
+  - router
+  - sqs
+  - consumer
+maintainers:
+  - name: BCBP Solutions
+    email: platform@bcbpsolutions.com

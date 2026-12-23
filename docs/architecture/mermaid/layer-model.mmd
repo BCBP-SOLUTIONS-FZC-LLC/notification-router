@@ -1,0 +1,66 @@
+graph TD
+    subgraph CMD["cmd/router (composition root)"]
+        MAIN["main.go\nwires pools, consumers,\noutbox runner, metrics mux"]
+    end
+
+    subgraph INBOUND["internal/adapter/inbound"]
+        SQS["sqspipeline\nDLQ routing · span · schema validation"]
+        CON["consumer\n9 × Handle() — one per intake queue\nprocessOnce · ackUnknown"]
+    end
+
+    subgraph CORE["internal/core"]
+        SVC["service\nRouterService.ProcessEvent\nDedup → TenantGate → Recipients\n→ WriteTx → IncrUnread"]
+        PORT["port\nInterfaces: Inbox, TxRunner,\nEventPublisher, Repositories,\nCache, OutboundClients"]
+        DOM["domain\nNotification · Delivery · CatalogRule\nRecipient · DomainEvent · Errors"]
+    end
+
+    subgraph OUTBOUND["internal/adapter/outbound"]
+        EVBUS["eventbus\nPublisher · RoutingPublisher\nGlueCodec · ValidatingCodec"]
+        PG["postgres\nTxRunner · InboxRepository\nNotification/Delivery/Settings/\nSuppression/Target Repositories"]
+        VLK["valkey\nCache (advisory-only)\nUnread counters · Cascade-hold"]
+        METRICS["metrics\nbusiness.go (Tier-3 counters)\nregistry.go"]
+        HTTPX["httpx\nOTel-instrumented transport\nfor outbound peer calls"]
+    end
+
+    subgraph PKG["pkg/requestctx"]
+        GUC["guc.go\nWithTenant → pgcommon.WithGUCSet\n+ port.WithTenant (RLS-6)"]
+    end
+
+    subgraph TEST["test/"]
+        UNIT["test/unit\nno DB, no Docker\nfakeXxx stubs"]
+        PG_TEST["test/postgres\nper-test Postgres container\nRLS · DEDUP-1 · ATOMIC-1"]
+        INT_TEST["test/integration\nper-test Postgres\nwire: consumer→service→DB"]
+        DBSEED["test/dbseed\npgcommon seed pool"]
+    end
+
+    CMD --> INBOUND
+    CMD --> EVBUS
+    CMD --> PG
+    CMD --> VLK
+    CMD --> METRICS
+
+    CON --> SVC
+    SQS --> CON
+
+    SVC --> PORT
+    PORT --> DOM
+
+    PG --> PORT
+    EVBUS --> PORT
+    VLK --> PORT
+    METRICS --> PORT
+
+    SVC --> GUC
+
+    UNIT --> CORE
+    UNIT --> INBOUND
+    PG_TEST --> PG
+    INT_TEST --> SVC
+    INT_TEST --> DBSEED
+
+    style CMD fill:#f5f5f5,stroke:#999
+    style CORE fill:#dbeafe,stroke:#2563eb
+    style INBOUND fill:#dcfce7,stroke:#16a34a
+    style OUTBOUND fill:#fef9c3,stroke:#ca8a04
+    style PKG fill:#f3e8ff,stroke:#9333ea
+    style TEST fill:#f1f5f9,stroke:#94a3b8

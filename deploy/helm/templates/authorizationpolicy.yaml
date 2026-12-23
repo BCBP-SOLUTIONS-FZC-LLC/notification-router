@@ -1,0 +1,34 @@
+{{- if .Values.networkPolicy.enabled }}
+# notification-router is a CALLER, not a callee, in the service mesh.
+#
+# It calls IAM (I-8, I-9, I-17, I-21), User Profile, Billing, and Tender — but
+# those peer services own the AuthorizationPolicies that accept those calls.
+#
+# This AuthorizationPolicy covers the only inbound traffic this service
+# legitimately receives: Prometheus metrics scraping from the observability
+# namespace. No other principal may call this service.
+apiVersion: security.istio.io/v1beta1
+kind: AuthorizationPolicy
+metadata:
+  name: {{ include "notification-router.fullname" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "notification-router.labels" . | nindent 4 }}
+spec:
+  selector:
+    matchLabels:
+      {{- include "notification-router.selectorLabels" . | nindent 6 }}
+  action: ALLOW
+  rules:
+    # Allow Prometheus / Victoria Metrics scraping from the observability
+    # namespace on the metrics port only. All other inbound connections are
+    # implicitly denied by the default-deny mesh policy.
+    - from:
+        - source:
+            namespaces:
+              - observability
+      to:
+        - operation:
+            ports:
+              - {{ .Values.service.metricsPort | quote }}
+{{- end }}

@@ -1,0 +1,5 @@
+# Pipeline values for helm-check CI (helm lint / helm template + kubeconform).
+# Sets existingSecret so the chart skips the required secretValues check —
+# the pipeline never actually deploys this chart; it only validates structure.
+# In production, External Secrets Operator populates the Secret from OpenBao.
+existingSecret: ci-placeholder

@@ -1,0 +1,30 @@
+sequenceDiagram
+    participant SVC as RouterService\nwriteRecipient
+    participant Pub as eventbus.Publisher\n(port.EventPublisher)
+    participant Outbox as outbox_events\n(PostgreSQL)
+    participant Runner as outbox.Runner\n(cmd/router/main.go)
+    participant Route as RoutingPublisher
+    participant SNS1 as SNS\nnotification.events
+    participant SNS2 as SNS\nnotification-dispatch
+
+    Note over SVC,Outbox: Inside RunInTx (ATOMIC-1)
+
+    SVC->>Pub: EnqueueOrdered(ctx, NotificationCreated, "tid/nid")
+    Pub->>Pub: ValidatingCodec.Encode — schema validation\n(NoopCodec: returns payload unchanged)
+    Pub->>Pub: pg_advisory_xact_lock(hash("outbox-order:tid/nid"))
+    Pub->>Outbox: INSERT INTO outbox_events\n(event_type, payload, ordering_key)\nplain JSON — no Glue header yet
+
+    SVC->>Pub: EnqueueOrdered(ctx, EmailDeliveryRequested, "tid/nid")
+    Pub->>Outbox: INSERT INTO outbox_events (same ordering_key)
+
+    Note over Outbox,SNS2: After commit — outbox runner goroutine
+
+    Runner->>Outbox: SELECT … FOR UPDATE SKIP LOCKED\n(ordered by ordering_key, insertion order)
+    Runner->>Route: Publish(ctx, env) or PublishBatch(ctx, envs)
+    Route->>Route: TopicForEvent(env.Type)
+    alt notification.events topic
+        Route->>SNS1: Publish with GlueCodec\n(prepend 18-byte Glue header)\nNotificationCreated | NotificationRead | NotificationDeliveryFailed
+    else notification-dispatch topic
+        Route->>SNS2: Publish with GlueCodec\nEmail/Push/Slack/TeamsDeliveryRequested
+    end
+    Runner->>Outbox: UPDATE outbox_events SET published_at=now()\nDELETE when published_at > retention

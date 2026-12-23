@@ -1,0 +1,45 @@
+sequenceDiagram
+    participant SVC as RouterService
+    participant Inbox as InboxRepository\n(port.Inbox)
+    participant NotifRepo as NotificationRepository
+    participant DelivRepo as DeliveryRepository
+    participant Pub as EventPublisher
+    participant DB as PostgreSQL
+
+    Note over SVC,DB: Everything inside inbox.Store.Process transaction (ATOMIC-1)
+
+    SVC->>Inbox: ProcessOnce(ctx, consumer, eventID, eventType, fn)
+
+    activate DB
+    Inbox->>DB: BEGIN (pgcommon pool checkout\n→ GUCProvider fires\n→ SET LOCAL app.tenant_id = tenantID)
+    Inbox->>DB: INSERT INTO processed_events (DEDUP-1 — first write)
+
+    Note over SVC: fn = s.process(txCtx, tenantID, env)
+
+    SVC->>SVC: GetTenantSettings → TenantGate (TENANT-GATE-1)
+    SVC->>SVC: resolveRecipients (CatalogRuleFn)
+
+    loop per active recipient
+        SVC->>NotifRepo: FindForCollapse(txCtx, tenant, user, key, window)\nSELECT … FOR UPDATE (COLLAPSE-2)
+
+        alt collapse candidate found (COLLAPSE-1)
+            SVC->>NotifRepo: InsertOrCollapse → UPDATE collapse_count
+        else no candidate
+            SVC->>NotifRepo: InsertOrCollapse → INSERT notifications\n(id = UUIDv5(sourceID,userID,typeCode)) (IDEMP-1)\nON CONFLICT DO NOTHING
+        end
+
+        SVC->>DelivRepo: InsertBatch(deliveries)\neach id = UUIDv5(notifID,channel,targetRef) (IDEMP-2)\nON CONFLICT DO NOTHING
+        Note over DelivRepo: Held deliveries: status='held' (HOLD-1)\nNo dispatch outbox row for held
+
+        SVC->>Pub: EnqueueOrdered(NotificationCreated, "tid/nid") (OUTBOX-2)
+        Pub->>DB: INSERT INTO outbox_events (advisory-locked)
+
+        SVC->>Pub: EnqueueOrdered(EmailDeliveryRequested, "tid/nid")
+        Pub->>DB: INSERT INTO outbox_events
+    end
+
+    DB->>DB: COMMIT
+    deactivate DB
+
+    Note over SVC: After commit (non-transactional)
+    SVC->>SVC: cache.Incr(UnreadKey(tenant, user)) (CACHE-2)\nfail-open: Valkey error logged, not fatal

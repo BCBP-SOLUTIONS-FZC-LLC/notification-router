@@ -1,0 +1,25 @@
+sequenceDiagram
+    participant SVC as RouterService
+    participant Cache as Valkey\n(advisory)
+    participant DB as PostgreSQL
+    participant Jobs as notification-jobs\n(external service)
+
+    Note over SVC: MembershipRevoked event received
+
+    SVC->>Cache: SetNX(CascadeHoldKey(tenant,user), "1", CASCADE_HOLD_TTL)\n(HOLD-2: atomic, TTL = CASCADE_HOLD_TTL_SECONDS)
+    Cache-->>SVC: true (marker set)
+
+    SVC->>DB: CancelHeldForUser(tenant, user, collapseKey)\n(cancel any existing held deliveries from prior events)
+    SVC->>DB: Write access.removed_from_tenant notification\n(inbox:false → read_at=archived_at=now())
+
+    Note over SVC: Subsequent events for same (tenant, user) during TTL
+
+    SVC->>Cache: Get(CascadeHoldKey(tenant,user))
+    Cache-->>SVC: "1" (hold active — HOLD-1)
+    SVC->>DB: Write delivery rows with status='held', hold_until=now()+TTL
+    Note over DB: NO dispatch outbox_events row (HOLD-1)\nnotification-dispatcher will NOT send
+
+    Note over Jobs: After TTL expires (notification-jobs CronJob)
+    Jobs->>Cache: Del(CascadeHoldKey(tenant,user)) [TTL auto-expires]
+    Jobs->>DB: UPDATE notification_deliveries\nSET status='cancelled' WHERE status='held'\nAND hold_until < now()
+    Note over Jobs: notification-jobs owns cascade-hold release\n(OUTBOX-1 scope — not this service)

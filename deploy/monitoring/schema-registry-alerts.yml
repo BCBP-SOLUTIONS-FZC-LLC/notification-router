@@ -1,0 +1,36 @@
+# Schema registry watchdog alerts for notification-router.
+# Monitors notification-events and notification-dispatch Glue registries.
+# Mirrors iam-org-membership's schema-registry-alerts.yml structure.
+
+groups:
+  - name: notification_router_schema_registry
+    rules:
+      - alert: NotificationRouterSchemaRegistryFrozen
+        expr: |
+          (time() - notification_router_schema_freeze_set_at_seconds{environment=~"staging|prod"}) > 259200
+        for: 1m
+        labels:
+          severity: ticket
+          team: notification
+        annotations:
+          summary: notification-router schema freeze has been active for > 72h
+          description: >-
+            SCHEMA_FREEZE has been active in {{ "{{ $labels.environment }}" }} for
+            {{ "{{ $value | humanizeDuration }}" }}. Schema registration is fully blocked.
+            Lift the freeze: gh variable delete SCHEMA_FREEZE --env {{ "{{ $labels.environment }}" }}
+          runbook: "notification-router/schema-registry-frozen"
+
+      - alert: NotificationRouterSchemaVersionAccumulation
+        expr: |
+          notification_router_glue_schema_versions_total > 10
+        for: 1m
+        labels:
+          severity: warning
+          team: notification
+        annotations:
+          summary: notification-router schema has accumulated many versions in Glue
+          description: >-
+            Schema {{ "{{ $labels.schema_name }}" }} in registry {{ "{{ $labels.registry_name }}" }}
+            has {{ "{{ $value }}" }} versions. Consider compaction per x-version-governance
+            in api/asyncapi.yaml.
+          runbook: "notification-router/schema-version-accumulation"

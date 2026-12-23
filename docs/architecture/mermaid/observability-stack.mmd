@@ -1,0 +1,40 @@
+graph TD
+    subgraph Binary["cmd/router binary"]
+        BOOT["startup:\ngincommon.ObservabilityMiddlewares\nmetrics.Register(appEnv)\nevents.InitMetrics\npgmetrics.Init"]
+    end
+
+    subgraph Tier1["Tier 1 — platform_* (shared across domains)"]
+        P_DUP["platform_duplicate_messages_total\n{queue, event_type} — Proposed"]
+        P_DLQ["platform_dlq_messages_total\n{operation, event_type, reason} — Canonical"]
+        P_DEP["platform_dependency_request_seconds\n{dependency, operation, outcome} — Proposed"]
+        P_MSG["platform_messages_{received,processed,failed}_total\n(written by platform-events SQS consumer)"]
+        P_DB["platform_db_pool_* (platform-pgcommon)"]
+        P_OBX["platform_outbox_* (platform-events runner)"]
+    end
+
+    subgraph Tier3["Tier 3 — notifications_notification_router_*"]
+        T_DUP["notifications_notification_router_\nprocessed_events_duplicates_total\n{consumer}"]
+        T_REJ["notifications_notification_router_\nconsumed_event_rejected_total\n{event_type, reason}"]
+        T_UNK["notifications_notification_router_\nunknown_event_acknowledged_total\n{event_type}"]
+        T_NW["notifications_notification_router_\nnotifications_written_total\n{type_code, urgency}"]
+        T_DW["notifications_notification_router_\ndeliveries_written_total\n{channel, status}"]
+        T_COL["notifications_notification_router_\ncollapse_total {type_code}"]
+        T_TG["notifications_notification_router_\ntenant_gate_total {type_code}"]
+        T_UG["notifications_notification_router_\nuser_gate_total {type_code}"]
+        T_CE["notifications_notification_router_\ncache_errors_total {operation}"]
+    end
+
+    subgraph Scrape["Prometheus scrape"]
+        HANDLER["gincommon.MetricsHandler()\nGET /metrics on METRICS_PORT=9090\n(dedicated port — API surface not exposed)"]
+        SM["ServiceMonitor → Prometheus\n→ Grafana dashboards"]
+    end
+
+    BOOT --> Tier1
+    BOOT --> Tier3
+    Tier1 --> HANDLER
+    Tier3 --> HANDLER
+    HANDLER --> SM
+
+    style Tier1 fill:#dbeafe,stroke:#2563eb
+    style Tier3 fill:#fef9c3,stroke:#ca8a04
+    style Scrape fill:#f0fdf4,stroke:#16a34a

@@ -1,0 +1,52 @@
+# Contract tests against downstream consumers' live schemas (LLD §14.4).
+#
+# The CI workflow runs tests against the vendored copies in
+# test/contract/testdata/consumers. This workflow fetches the copies that
+# downstream consumers have on their main branch and runs the same suite against
+# them, so a backward-incompatible change on a consumer's side fails here even
+# before the vendored copy is refreshed. It runs daily and on every pull request.
+#
+# Downstream consumers of notification-router's produced events:
+#   notification-dispatch SNS → notification-dispatcher
+#     (EmailDeliveryRequested, PushDeliveryRequested, SlackDeliveryRequested,
+#      TeamsDeliveryRequested)
+#   notification-events SNS → notification-api (NotificationCreated, NotificationRead)
+#
+# TODO: Wire each consumer below once their repos are created and their consumed
+# schemas are published. Modelled on commercial-billing contract-live.yml.
+# GO_PRIVATE_TOKEN needs read access to each consumer repo.
+name: Contract (live consumers)
+
+"on":
+  schedule:
+    - cron: '17 3 * * *'
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: contract-live-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: 'true'
+  GOPRIVATE: github.com/BCBP-SOLUTIONS-FZC-LLC/*
+  GONOSUMDB: github.com/BCBP-SOLUTIONS-FZC-LLC/*
+
+jobs:
+  # Placeholder — no downstream consumers are built yet.
+  # Replace this stub with one job per consumer (see commercial-billing's
+  # contract-live.yml for the pattern: checkout, download modules, fetch schemas
+  # from main, drop credentials, run go test ./test/contract/...).
+  no-consumers-yet:
+    name: No downstream consumers configured yet
+    runs-on: ubuntu-latest
+    steps:
+      - name: Skip (consumers not yet onboarded)
+        run: |
+          echo "No downstream consumers are configured for live contract tests yet."
+          echo "Add a job per consumer once notification-dispatcher and notification-api"
+          echo "publish their consumed schemas. See contract-live.yml header for details."

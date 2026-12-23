@@ -1,0 +1,26 @@
+sequenceDiagram
+    participant SVC as RouterService\n.ProcessEvent
+    participant RCX as pkg/requestctx\n.WithTenant
+    participant PG as pgcommon\n.WithGUCSet
+    participant PORT as port\n.WithTenant
+    participant Pool as pgcommon.Pool\n(GUCProvider)
+    participant DB as PostgreSQL
+
+    SVC->>RCX: WithTenant(ctx, tenantID)
+    Note over RCX: Sets BOTH context keys\nso both paths work
+    RCX->>PG: pgcommon.GUCSetFromContext(ctx)\ng.TenantID = tenantID.String()\npgcommon.WithGUCSet(ctx, g)
+    RCX->>PORT: port.WithTenant(ctx, tenantID)
+    RCX-->>SVC: tenantCtx (carries both keys)
+
+    SVC->>SVC: inbox.ProcessOnce(tenantCtx, ...)
+
+    Note over Pool: Pool checkout via pgcommon.GUCSetFromContext
+    Pool->>DB: BEGIN
+    Pool->>DB: SET LOCAL app.tenant_id = '<tenantID>'
+    Note over DB: Transaction-scoped (RLS-6)\nCannot leak across\nPgBouncer backends
+
+    DB->>DB: notifications INSERT\nRLS policy: rls_check_tenant(tenant_id)\n= current_setting('app.tenant_id', true)
+    Note over DB: Rows from other tenants\nfiltered by FORCE RLS (RLS-1)
+
+    DB->>DB: COMMIT
+    Note over Pool: Connection returned to pool\nSET LOCAL resets automatically

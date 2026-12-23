@@ -1,0 +1,78 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "PublishNotificationEvents",
+      "Effect": "Allow",
+      "Action": [
+        "sns:Publish",
+        "sns:GetTopicAttributes"
+      ],
+      "Resource": [
+        "${notification_events_topic_arn}",
+        "${notification_dispatch_topic_arn}"
+      ]
+    },
+    {
+      "Sid": "ConsumeIntakeQueues",
+      "Effect": "Allow",
+      "Action": [
+        "sqs:ReceiveMessage",
+        "sqs:DeleteMessage",
+        "sqs:GetQueueAttributes",
+        "sqs:GetQueueUrl",
+        "sqs:ChangeMessageVisibility",
+        "sqs:SendMessage"
+      ],
+      "Resource": [
+        "${auth_notification_queue_arn}",
+        "${auth_notification_queue_dlq_arn}",
+        "${billing_notification_queue_arn}",
+        "${billing_notification_queue_dlq_arn}",
+        "${delegation_notification_queue_arn}",
+        "${delegation_notification_queue_dlq_arn}",
+        "${llm_notification_queue_arn}",
+        "${llm_notification_queue_dlq_arn}",
+        "${membership_notification_queue_arn}",
+        "${membership_notification_queue_dlq_arn}",
+        "${tenant_notification_queue_arn}",
+        "${tenant_notification_queue_dlq_arn}",
+        "${tender_notification_queue_arn}",
+        "${tender_notification_queue_dlq_arn}",
+        "${user_notification_queue_arn}",
+        "${user_notification_queue_dlq_arn}",
+        "${wf_workflow_notification_queue_arn}",
+        "${wf_workflow_notification_queue_dlq_arn}"
+      ]
+    },
+    {
+      "Sid": "GlueSchemaRegistryReadOnly",
+      "Effect": "Allow",
+      "Action": [
+        "glue:GetRegistry",
+        "glue:GetSchema",
+        "glue:GetSchemaVersion",
+        "glue:GetSchemaByDefinition",
+        "glue:ListSchemas",
+        "glue:QuerySchemaVersionMetadata"
+      ],
+      "Resource": [
+        "${notification_events_registry_arn}",
+        "${notification_events_registry_arn}/*",
+        "${notification_events_schema_arn_prefix}/*",
+        "${notification_dispatch_registry_arn}",
+        "${notification_dispatch_registry_arn}/*",
+        "${notification_dispatch_schema_arn_prefix}/*"
+      ]
+    },
+    {
+      "Sid": "CloudWatchLogs",
+      "Effect": "Allow",
+      "Action": [
+        "logs:CreateLogStream",
+        "logs:PutLogEvents"
+      ],
+      "Resource": "arn:aws:logs:${aws_region}:${aws_account_id}:log-group:/aws/eks/*:*"
+    }
+  ]
+}

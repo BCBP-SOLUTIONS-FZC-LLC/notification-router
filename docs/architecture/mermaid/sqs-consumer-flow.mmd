@@ -1,0 +1,40 @@
+sequenceDiagram
+    participant SQS as AWS SQS
+    participant Pipeline as sqspipeline\n(inbound handler)
+    participant Consumer as AuthConsumer\n(or any of 9)
+    participant Dedup as processOnce
+    participant SVC as RouterService\n.ProcessEvent
+    participant Inbox as InboxRepository\n.ProcessOnce
+    participant DB as PostgreSQL\nprocessed_events
+
+    SQS->>Pipeline: ReceiveMessage (env.Type, env.ID, env.TenantID)
+    Pipeline->>Pipeline: routeRejectsToDLQ wrapper\n(schema_invalid → DLQ immediately)
+    Pipeline->>Pipeline: instrumentedHandler\n("consumer.<type>" OTel span)
+    Pipeline->>Pipeline: validateConsumed\n(embedded JSON schema check)
+    Pipeline->>Consumer: Handle(ctx, env)
+    Consumer->>Dedup: processOnce(ctx, svc, log, queue, env)
+    Dedup->>SVC: ProcessEvent(ctx, queue, env)
+    SVC->>SVC: resolveTenantID(env)\nrequestctx.WithTenant(ctx, tenantID)
+    SVC->>Inbox: ProcessOnce(ctx, queue, env.ID, env.Type, fn)
+    Inbox->>DB: INSERT INTO processed_events\n(event_id, consumer) ON CONFLICT DO NOTHING
+    Note over DB: DEDUP-1: first write in tx\n(concurrent duplicate blocks here)
+    alt first delivery
+        Inbox-->>SVC: fn(txCtx) called — fn = s.process(...)
+        SVC->>SVC: GetTenantSettings → TenantGate\n→ resolveRecipients → writeRecipient(s)
+        SVC-->>Inbox: fn returns nil
+        Inbox-->>SVC: (false, nil) — not duplicate
+        SVC-->>Dedup: nil
+        Dedup-->>Consumer: nil
+        Consumer-->>Pipeline: nil
+        Pipeline-->>SQS: DeleteMessage (ack)
+    else duplicate (SQS redelivery)
+        Inbox-->>SVC: (true, nil) — duplicate
+        SVC-->>Dedup: domain.ErrDedup
+        Dedup->>Dedup: metrics.IncDuplicate(...)
+        Dedup-->>Consumer: nil (silent ack)
+        Consumer-->>Pipeline: nil
+        Pipeline-->>SQS: DeleteMessage (ack)
+    else schema_invalid
+        Pipeline->>Pipeline: dlq.SendToDLQ(src.Body, reason)
+        Pipeline-->>SQS: DeleteMessage (ack after DLQ forward)
+    end

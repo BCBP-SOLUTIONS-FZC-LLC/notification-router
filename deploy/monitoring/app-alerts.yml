@@ -1,0 +1,180 @@
+# Prometheus alerting rules for notification-router.
+#
+# notification-router is a pure SQS consumer (no HTTP server). All metrics
+# are platform-events consumer metrics (platform_messages_*, platform_dlq_*)
+# and service-tier counters (notifications_notification_router_*) registered
+# in internal/adapter/outbound/metrics/business.go.
+#
+# Every alert carries:
+#   severity: page | ticket | warning | critical
+#   team: notification
+#   runbook: path fragment in the ops runbook repo
+
+groups:
+  # ── Availability ─────────────────────────────────────────────────────────────
+  - name: notification_router_availability
+    rules:
+      - alert: NotificationRouterDown
+        expr: |
+          absent(up{job="notification-router"} == 1)
+        for: 2m
+        labels:
+          severity: critical
+          team: notification
+        annotations:
+          summary: notification-router has no healthy instances
+          description: >-
+            No notification-router pods have been scraped as healthy for 2 minutes.
+            Check pod readiness: kubectl get pods -l app.kubernetes.io/name=notification-router
+          runbook: "notification-router/service-down"
+
+      - alert: NotificationRouterReplicasMissing
+        expr: |
+          sum(up{job="notification-router"}) < 2
+        for: 5m
+        labels:
+          severity: warning
+          team: notification
+        annotations:
+          summary: notification-router running below minimum replica count
+          description: >-
+            Fewer than 2 replicas are healthy. HPA minReplicas is 2;
+            a further disruption could interrupt event processing.
+            Current healthy count: {{ "{{ $value }}" }}.
+          runbook: "notification-router/replicas-missing"
+
+  # ── SQS Consumer Health ───────────────────────────────────────────────────────
+  - name: notification_router_consumers
+    rules:
+      - alert: NotificationRouterDLQBacklog
+        expr: |
+          sum(rate(platform_dlq_messages_total{service="notification-router",operation="consume"}[5m])) > 0.1
+        for: 10m
+        labels:
+          severity: ticket
+          team: notification
+        annotations:
+          summary: notification-router is forwarding messages to DLQ at high rate
+          description: >-
+            DLQ forwarding rate {{ "{{ $value | humanize }}" }} msg/s sustained for 10m.
+            Events are likely failing schema validation or causing unhandled errors.
+            Check platform_dlq_messages_total by reason (schema_invalid, etc.).
+          runbook: "notification-router/dlq-backlog"
+
+      - alert: NotificationRouterHighDuplicateRate
+        expr: |
+          sum(rate(notifications_notification_router_processed_events_duplicates_total[5m]))
+          /
+          sum(rate(platform_messages_received_total{service="notification-router"}[5m])) > 0.05
+        for: 15m
+        labels:
+          severity: warning
+          team: notification
+        annotations:
+          summary: notification-router duplicate-message rate is unusually high
+          description: >-
+            More than 5% of messages are duplicates (SQS redelivery).
+            Duplicate rate: {{ "{{ $value | humanizePercentage }}" }}.
+            This may indicate slow processing causing visibility timeout expiry.
+          runbook: "notification-router/high-duplicate-rate"
+
+      - alert: NotificationRouterConsumerStopped
+        expr: |
+          increase(platform_messages_received_total{service="notification-router"}[10m]) == 0
+          AND
+          absent(up{job="notification-router"} == 0)
+        for: 15m
+        labels:
+          severity: ticket
+          team: notification
+        annotations:
+          summary: notification-router consumer has stopped receiving messages
+          description: >-
+            No messages received in 15 minutes despite pods being healthy.
+            Possible causes: empty queues (expected at low traffic) or consumer crash loop.
+            Check SQS queue depth: platform_queue_depth{service="notification-router"}.
+          runbook: "notification-router/consumer-stopped"
+
+  # ── Outbox Relay ──────────────────────────────────────────────────────────────
+  - name: notification_router_outbox
+    rules:
+      - alert: NotificationRouterOutboxStalled
+        expr: |
+          increase(platform_outbox_published_total{service="notification-router"}[15m]) == 0
+          AND
+          increase(notifications_notification_router_notifications_written_total[15m]) > 0
+        for: 5m
+        labels:
+          severity: ticket
+          team: notification
+        annotations:
+          summary: notification-router outbox runner is not publishing events
+          description: >-
+            Notifications are being written but no outbox events are being published
+            to SNS. The outbox runner may have stalled or lost its database connection.
+            Check platform_outbox_* metrics and outbox_events table row count.
+          runbook: "notification-router/outbox-stalled"
+
+      - alert: NotificationRouterOutboxDLQ
+        expr: |
+          increase(platform_dlq_messages_total{service="notification-router",operation="outbox_publish"}[15m]) > 5
+        for: 1m
+        labels:
+          severity: page
+          team: notification
+        annotations:
+          summary: notification-router outbox events are being dead-lettered
+          description: >-
+            {{ "{{ $value }}" }} outbox events failed to publish to SNS and were moved to the
+            dead-letter queue in the last 15 minutes. This means NotificationCreated or
+            DeliveryRequested events are being lost — notification-dispatcher will not
+            send emails/push/slack/teams for these notifications.
+          runbook: "notification-router/outbox-dlq"
+
+      - alert: NotificationRouterOutboxLag
+        expr: |
+          histogram_quantile(0.95,
+            rate(notifications_notification_router_outbox_relay_lag_seconds_bucket[5m])
+          ) > 30
+        for: 5m
+        labels:
+          severity: warning
+          service: notification-router
+        annotations:
+          summary: "Notification router outbox relay lag p95 > 30s"
+          description: "The outbox runner is taking > 30s p95 to relay events from outbox_events to SNS. Check outbox runner health, Postgres load, and SNS connectivity."
+          runbook_url: "docs/observability/runbooks.md#outbox-lag"
+
+      - alert: NotificationRouterRecipientUnresolved
+        expr: |
+          rate(notifications_notification_router_recipient_unresolved_total[5m])
+          /
+          rate(notifications_notification_router_events_consumed_total{outcome="processed"}[5m])
+          > 0.05
+        for: 10m
+        labels:
+          severity: warning
+          service: notification-router
+        annotations:
+          summary: "Notification router recipient resolution failure rate > 5%"
+          description: "More than 5% of processed events are failing recipient resolution (zero eligible recipients). Check IAM I-21 connectivity and catalog rule configuration."
+          runbook_url: "docs/observability/runbooks.md#recipient-unresolved"
+
+  # ── Schema Registry ───────────────────────────────────────────────────────────
+  - name: notification_router_schema
+    rules:
+      - alert: NotificationRouterSchemaValidationErrors
+        expr: |
+          increase(notifications_notification_router_consumed_event_rejected_total{reason="schema_invalid"}[5m]) > 10
+        for: 5m
+        labels:
+          severity: ticket
+          team: notification
+        annotations:
+          summary: notification-router is rejecting consumed events due to schema violations
+          description: >-
+            {{ "{{ $value }}" }} consumed events failed schema validation and were forwarded to
+            the DLQ in the last 5 minutes. This likely means a producer deployed a schema
+            change without registering it in Glue first, or this service's embedded schema
+            is out of date.
+          runbook: "notification-router/schema-validation-errors"

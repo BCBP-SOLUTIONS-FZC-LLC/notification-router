@@ -1,0 +1,226 @@
+services:
+  app:
+    build:
+      context: .
+      secrets:
+        - go_private_token
+    ports:
+      # Metrics-only — notification-router has no HTTP server.
+      # METRICS_PORT (9090) is served by gincommon.MetricsHandler for Prometheus scraping.
+      - "9090:9090"
+    environment:
+      APP_ENV: dev
+      OBSERVABILITY_DOMAIN: notifications
+      METRICS_PORT: "9090"
+      APP_NAME: notification-router
+      PG_HOST: pgbouncer
+      PG_PORT: "5432"
+      PG_USER: notification_router
+      PG_PASSWORD: devpassword
+      PG_DBNAME: notification
+      PG_SSLMODE: disable
+      PG_MAX_CONNS: "20"
+      PG_MIN_CONNS: "0"
+      PG_BOUNCER_MODE: "true"
+      # notification-router always starts with RUN_MIGRATIONS=false.
+      # Schema migrations are owned by notification-common and run by
+      # notification-api's Helm hook. The SYSTEM_DATABASE_URL is used by the
+      # processed_events prune CronJob (BYPASSRLS path).
+      RUN_MIGRATIONS: "false"
+      SYSTEM_DATABASE_URL: postgres://notification_migrator:devpassword@postgres:5432/notification?sslmode=disable
+      VALKEY_URL: redis://redis:6379
+      SNS_TOPIC_NOTIFICATION_EVENTS_ARN: arn:aws:sns:ap-south-1:000000000000:notification-events
+      SNS_TOPIC_NOTIFICATION_DISPATCH_ARN: arn:aws:sns:ap-south-1:000000000000:notification-dispatch
+      # 9 intake queues — one per inbound domain event source
+      SQS_AUTH_NOTIFICATION_QUEUE_URL: http://floci:4566/000000000000/auth-notification-q
+      SQS_MEMBERSHIP_NOTIFICATION_QUEUE_URL: http://floci:4566/000000000000/membership-notification-q
+      SQS_TENANT_NOTIFICATION_QUEUE_URL: http://floci:4566/000000000000/tenant-notification-q
+      SQS_USER_NOTIFICATION_QUEUE_URL: http://floci:4566/000000000000/user-notification-q
+      SQS_DELEGATION_NOTIFICATION_QUEUE_URL: http://floci:4566/000000000000/delegation-notification-q
+      SQS_WORKFLOW_NOTIFICATION_QUEUE_URL: http://floci:4566/000000000000/wf-workflow-notification-q
+      SQS_TENDER_NOTIFICATION_QUEUE_URL: http://floci:4566/000000000000/tender-notification-q
+      SQS_BILLING_NOTIFICATION_QUEUE_URL: http://floci:4566/000000000000/billing-notification-q
+      SQS_LLM_NOTIFICATION_QUEUE_URL: http://floci:4566/000000000000/llm-notification-q
+      AWS_REGION: ap-south-1
+      AWS_ACCESS_KEY_ID: test
+      AWS_SECRET_ACCESS_KEY: test
+      AWS_ENDPOINT_URL: http://floci:4566
+      # Glue Schema Registry — two registries, one per SNS topic (SCHEMA-7, LLD §7.3).
+      # Floci provisions both registries and all 7 produced schemas on start
+      # via scripts/init-floci.sh, so the real GlueCodec wire format runs locally.
+      GLUE_REGISTRY_NOTIFICATION_EVENTS_NAME: notification-events
+      GLUE_REGISTRY_NOTIFICATION_DISPATCH_NAME: notification-dispatch
+      # Outbound peer clients — all fail-open (error → continue with degraded data)
+      IAM_ORG_M_BASE_URL: http://host.docker.internal:8080
+      IAM_USER_PROFILE_BASE_URL: http://host.docker.internal:8081
+      BILLING_BASE_URL: http://host.docker.internal:8082
+      TENDER_BASE_URL: http://host.docker.internal:8083
+      OUTBOX_POLL_INTERVAL: 500ms
+      OUTBOX_BATCH_SIZE: "50"
+      OUTBOX_MAX_ATTEMPTS: "5"
+      OUTBOX_DRAIN_TIMEOUT: 30s
+      OUTBOX_PUBLISH_CONCURRENCY: "4"
+      OUTBOX_PUBLISH_TIMEOUT: 10s
+      OUTBOX_STARTUP_JITTER: 2s
+      COLLAPSE_WINDOW_SECONDS: "300"
+      CASCADE_HOLD_TTL_SECONDS: "120"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    depends_on:
+      pgbouncer:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      floci:
+        condition: service_healthy
+    healthcheck:
+      # notification-router has no HTTP server — healthcheck is a TCP probe
+      # on the metrics port or a simple process check.
+      test: ["CMD-SHELL", "wget -qO- http://localhost:9090/metrics | head -1 || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+
+  postgres:
+    image: postgres:19-alpine
+    environment:
+      # The superuser is a separate role: scripts/init-db.sql creates the
+      # RLS-bound app role (notification_router) and the BYPASSRLS migrator
+      # (notification_migrator). A superuser bypasses RLS, so the app must
+      # never be it.
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: devpassword
+      POSTGRES_DB: notification
+    ports:
+      # Host 5534 → container 5432. Offset from sibling services so both can
+      # run side-by-side on the same host.
+      - "5534:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql
+      - ./scripts/init-db.sql:/docker-entrypoint-initdb.d/init-db.sql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d notification"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  pgbouncer:
+    image: edoburu/pgbouncer:v1.26.1-p0
+    ports:
+      # Host 5533 → container 5432.
+      - "5533:5432"
+    environment:
+      DB_HOST: postgres
+      DB_PORT: 5432
+      DB_USER: notification_router
+      DB_PASSWORD: devpassword
+      DB_NAME: notification
+      POOL_MODE: transaction
+      MAX_CLIENT_CONN: 100
+      DEFAULT_POOL_SIZE: 5
+      AUTH_TYPE: scram-sha-256
+      IGNORE_STARTUP_PARAMETERS: extra_float_digits
+      SERVER_TLS_SSLMODE: disable
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h localhost -p 5432 -U notification_router || exit 1"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  redis:
+    # Named `redis` so VALKEY_URL=redis://redis:6379 works without env changes.
+    # Using Valkey (Redis-compatible, MIT-licensed) matching the production image.
+    image: valkey/valkey:9.2.1-alpine
+    ports:
+      # Host 6380 → container 6379.
+      - "6380:6379"
+    healthcheck:
+      test: ["CMD", "valkey-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  floci:
+    # Floci — open-source (MIT), always-free AWS emulator; drop-in LocalStack
+    # replacement. Unlike LocalStack Community, Glue Schema Registry ships in
+    # the free tier, so this single service covers SNS + SQS + Glue with no
+    # Pro tier / auth token needed — scripts/init-floci.sh provisions both
+    # Glue registries (notification-events, notification-dispatch) and all 7
+    # produced schemas alongside the SNS/SQS topology (2 topics, 9 intake
+    # queues + DLQs, 9 subscriptions).
+    image: floci/floci:2.6.0-compat
+    ports:
+      # Host 4566 → container 4566.
+      - "4566:4566"
+    environment:
+      FLOCI_DEFAULT_REGION: ap-south-1
+      FLOCI_DEFAULT_ACCOUNT_ID: "000000000000"
+      # Rewrites the host in SQS QueueUrl / SNS TopicArn responses (e.g.
+      # http://floci:4566/... instead of http://localhost:4566/...) so the
+      # floci-ui container — which resolves those URLs directly — can actually
+      # reach them from inside its own container.
+      FLOCI_HOSTNAME: floci
+      # init-floci.sh makes many sequential aws CLI round-trips (2 topics,
+      # 9 queues + DLQs, 2 registries, 7 schemas); give real headroom.
+      FLOCI_INIT_HOOKS_TIMEOUT_SECONDS: "90"
+    volumes:
+      - floci_data:/app/data
+      - ./scripts/init-floci.sh:/etc/floci/init/ready.d/init-floci.sh
+      - ./internal/adapter/outbound/eventbus/schemas:/etc/floci/init/schemas:ro
+    healthcheck:
+      # The compat image's AWS CLI defaults to region us-east-1 regardless of
+      # FLOCI_DEFAULT_REGION — floci treats region as an isolation boundary
+      # (a topic created in ap-south-1 is invisible to an unscoped/us-east-1
+      # call), so --region must be explicit here.
+      #
+      # Checks for NotificationCreated (one of the last schemas init-floci.sh
+      # registers), not just SNS reachability — SNS topics exist ~10 s into
+      # the script while Glue registration is still running, so a shallow
+      # `sns list-topics` check would report "healthy" (and unblock `app`'s
+      # depends_on) before GLUE_REGISTRY_*_NAME's schemas actually exist,
+      # crashing GlueCodec's startup prefetch.
+      test: ["CMD", "aws", "--region", "ap-south-1", "glue", "get-schema",
+             "--schema-id", "RegistryName=notification-events,SchemaName=NotificationCreated"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  floci-ui:
+    # Web console for floci — browse SNS/SQS/Glue resources at
+    # http://localhost:4500 instead of the aws CLI. Talks to `floci` over
+    # the compose network. Shows queue/topic metadata including live message
+    # counts — good for visually confirming an event landed in the right
+    # queue.
+    image: floci/floci-ui:0.10.0
+    ports:
+      - "4500:4500"
+    environment:
+      AWS_REGION: ap-south-1
+      AWS_ACCESS_KEY_ID: test
+      # NOT the same as AWS_ENDPOINT_URL below. The AWS SDK clients that
+      # actually list/describe resources pick AWS_ENDPOINT_URL up on their
+      # own (standard SDK env support), but floci-ui's own connectivity
+      # probe and "Connected"/"Not connected" banner read this separate,
+      # floci-ui-specific var. Leaving it unset makes the console probe
+      # localhost:4566 from *inside its own container* — itself, not `floci`
+      # — so it always shows "Not connected" regardless of whether resource
+      # listing actually works.
+      FLOCI_ENDPOINT: http://floci:4566
+      AWS_SECRET_ACCESS_KEY: test
+      AWS_ENDPOINT_URL: http://floci:4566
+      PORT: "4500"
+    depends_on:
+      floci:
+        condition: service_healthy
+
+volumes:
+  postgres_data:
+  floci_data:
+
+secrets:
+  go_private_token:
+    file: .go_private_token

@@ -1,0 +1,14 @@
+# Staging environment overrides for notification-router.
+env:
+  APP_ENV: "staging"
+  LOG_LEVEL: "info"
+  OTEL_TRACES_SAMPLER_RATIO: "0.5"
+  PG_BOUNCER_MODE: "true"
+
+autoscaling:
+  enabled: true
+  minReplicas: 2
+  maxReplicas: 4
+
+networkPolicy:
+  enabled: true

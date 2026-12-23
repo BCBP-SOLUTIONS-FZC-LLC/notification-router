@@ -1,0 +1,3324 @@
+asyncapi: 3.0.0
+
+info:
+  title: notification-router
+  version: 0.1.0
+  description: |
+    Event-to-inbox projection engine for the XpertPMS Notification subsystem.
+
+    notification-router is a pure consumer/producer service — it has no HTTP
+    inbound port.  For every domain event received from one of 9 SQS intake
+    queues it validates the payload against the AWS Glue Schema Registry,
+    deduplicates, resolves recipients, applies tenant and user policy, and
+    writes `notifications` + `notification_deliveries` + `outbox_events` rows
+    in a single PostgreSQL transaction.  An embedded outbox runner then relays
+    those rows to two outbound SNS topics:
+
+    * **notification.events** — in-app inbox fan-out signals consumed by
+      notification-api (real-time push) and notification-jobs (archiving).
+    * **notification-dispatch** — per-channel delivery requests consumed by
+      notification-dispatcher (email, push, Slack, Teams).
+
+    Wire format: every message — both inbound and outbound — is Avro-encoded
+    with an 18-byte AWS Glue Schema Registry header
+    (`0x03 | 00000000 | <schema-version-id-16-bytes>`).
+
+    **Key invariants upheld by this service**
+    * ATOMIC-1 — notification + deliveries + outbox in one RunInTx.
+    * IDEMP-1  — notifications.id = UUIDv5(source_event_id, user_id, type_code).
+    * IDEMP-2  — notification_deliveries.id = UUIDv5(notification_id, channel, target_ref).
+    * DEDUP-1  — processed_events inbox claim is the first write in every tx.
+    * OUTBOX-1 — only this service runs the platform-events/v2 outbox runner.
+    * OUTBOX-2 — EnqueueOrdered keyed on tenant_id/notification_id.
+    * RLS-6    — SET LOCAL app.tenant_id per transaction; never leaks across
+                 PgBouncer backends.
+
+  contact:
+    name: BCBP Solutions – Notification Team
+    email: admin@bcbpsolutions.com
+  license:
+    name: Proprietary
+    url: https://bcbpsolutions.com
+
+defaultContentType: application/vnd.apache.avro+glue
+
+# ---------------------------------------------------------------------------
+# Servers
+# ---------------------------------------------------------------------------
+servers:
+  aws-sqs-production:
+    host: sqs.{awsRegion}.amazonaws.com
+    protocol: sqs
+    description: AWS SQS — 9 intake queues (SQS FIFO not used; standard queues).
+    variables:
+      awsRegion:
+        description: AWS region resolved from AWS_REGION env var.
+        default: us-east-1
+    security:
+      - $ref: '#/components/securitySchemes/iamRole'
+
+  aws-sns-production:
+    host: sns.{awsRegion}.amazonaws.com
+    protocol: sns
+    description: AWS SNS — 2 outbound topics.
+    variables:
+      awsRegion:
+        description: AWS region resolved from AWS_REGION env var.
+        default: us-east-1
+    security:
+      - $ref: '#/components/securitySchemes/iamRole'
+
+# ---------------------------------------------------------------------------
+# Channels
+# ---------------------------------------------------------------------------
+channels:
+
+  # ── Inbound: SQS intake queues ──────────────────────────────────────────
+
+  auth-notification-q:
+    address: auth-notification-q
+    title: IAM Auth Events — notification intake queue
+    description: |
+      Subscribes to `iam.auth.events` SNS topic via SQS subscription filter
+      policy.  Processes authentication lifecycle events that require the
+      affected user to be notified.
+    servers:
+      - $ref: '#/servers/aws-sqs-production'
+    bindings:
+      sqs:
+        queue:
+          name: auth-notification-q
+          fifoQueue: false
+          visibilityTimeout: 30
+          receiveMessageWaitTime: 20
+        deadLetterQueue:
+          name: auth-notification-dlq
+          maxReceiveCount: 4
+          messageRetentionPeriod: 1209600
+        bindingVersion: 0.3.0
+    x-glue-registry: iam-auth-events
+    x-source-sns-topic: iam.auth.events
+    x-filter-policy:
+      event_type:
+        - PasswordReset
+        - MFAEnrolled
+        - MFAReset
+        - AccountLockedOut
+    messages:
+      PasswordReset:
+        $ref: '#/components/messages/PasswordReset'
+      MFAEnrolled:
+        $ref: '#/components/messages/MFAEnrolled'
+      MFAReset:
+        $ref: '#/components/messages/MFAReset'
+      AccountLockedOut:
+        $ref: '#/components/messages/AccountLockedOut'
+
+  membership-notification-q:
+    address: membership-notification-q
+    title: IAM Membership Events — notification intake queue
+    description: |
+      Subscribes to `iam.membership.events` SNS topic.  Processes
+      department/tenant role changes, membership revocations, and user
+      provisioning events.  `MembershipRevoked` additionally triggers a
+      cascade-hold marker in Valkey (HOLD-1/HOLD-2).
+    servers:
+      - $ref: '#/servers/aws-sqs-production'
+    bindings:
+      sqs:
+        queue:
+          name: membership-notification-q
+          fifoQueue: false
+          visibilityTimeout: 30
+          receiveMessageWaitTime: 20
+        deadLetterQueue:
+          name: membership-notification-dlq
+          maxReceiveCount: 4
+          messageRetentionPeriod: 1209600
+        bindingVersion: 0.3.0
+    x-glue-registry: iam-membership-events
+    x-source-sns-topic: iam.membership.events
+    x-filter-policy:
+      event_type:
+        - DepartmentMembershipGranted
+        - DepartmentMembershipRevoked
+        - DepartmentMembershipLevelChanged
+        - TenantRoleGranted
+        - TenantRoleRevoked
+        - MembershipRevoked
+        - MFAReset
+        - UserProvisioned
+        - TenantMembershipsPurged
+    messages:
+      DepartmentMembershipGranted:
+        $ref: '#/components/messages/DepartmentMembershipGranted'
+      DepartmentMembershipRevoked:
+        $ref: '#/components/messages/DepartmentMembershipRevoked'
+      DepartmentMembershipLevelChanged:
+        $ref: '#/components/messages/DepartmentMembershipLevelChanged'
+      TenantRoleGranted:
+        $ref: '#/components/messages/TenantRoleGranted'
+      TenantRoleRevoked:
+        $ref: '#/components/messages/TenantRoleRevoked'
+      MembershipRevoked:
+        $ref: '#/components/messages/MembershipRevoked'
+      MFAReset:
+        $ref: '#/components/messages/MFAReset'
+      UserProvisioned:
+        $ref: '#/components/messages/UserProvisioned'
+      TenantMembershipsPurged:
+        $ref: '#/components/messages/TenantMembershipsPurged'
+
+  tenant-notification-q:
+    address: tenant-notification-q
+    title: IAM Tenant Events — notification intake queue
+    description: |
+      Subscribes to `iam.tenant.events` SNS topic.  `TenantCreated` is
+      consumed for cache warm-up only (primes `notif:tenant:<id>` in Valkey)
+      and writes no notification rows.  `TenantSuspended` and
+      `TenantReactivated` are TENANT-GATE-1 exempt (always processed regardless
+      of tenant status).  `TrialExpired` produces a `tenant.trial_expired`
+      notification to the tenant owner role.  `TenantConverted` and
+      `DirectPaidSignup` produce a `tenant.welcome_paid` notification.
+      `TenantSettingChanged` is a cache-eviction-only event — no notification
+      row is written.
+    servers:
+      - $ref: '#/servers/aws-sqs-production'
+    bindings:
+      sqs:
+        queue:
+          name: tenant-notification-q
+          fifoQueue: false
+          visibilityTimeout: 30
+          receiveMessageWaitTime: 20
+        deadLetterQueue:
+          name: tenant-notification-dlq
+          maxReceiveCount: 4
+          messageRetentionPeriod: 1209600
+        bindingVersion: 0.3.0
+    x-glue-registry: iam-tenant-events
+    x-source-sns-topic: iam.tenant.events
+    x-filter-policy:
+      event_type:
+        - TenantCreated
+        - TrialStarted
+        - TrialExpired
+        - TenantSuspended
+        - TenantReactivated
+        - TenantConverted
+        - DirectPaidSignup
+        - TenantSettingChanged
+    messages:
+      TenantCreated:
+        $ref: '#/components/messages/TenantCreated'
+      TrialStarted:
+        $ref: '#/components/messages/TrialStarted'
+      TenantSuspended:
+        $ref: '#/components/messages/TenantSuspended'
+      TenantReactivated:
+        $ref: '#/components/messages/TenantReactivated'
+      TrialExpired:
+        $ref: '#/components/messages/TrialExpired'
+      TenantConverted:
+        $ref: '#/components/messages/TenantConverted'
+      DirectPaidSignup:
+        $ref: '#/components/messages/DirectPaidSignup'
+      TenantSettingChanged:
+        $ref: '#/components/messages/TenantSettingChanged'
+
+  user-notification-q:
+    address: user-notification-q
+    title: IAM User Events — notification intake queue
+    description: |
+      Subscribes to `iam.user.events`.  `UserUpdated` with `email_changed=true`
+      produces a `user.email_changed` notification AND invalidates
+      `notif:contact:<user_id>` and `notif:prefs:<user_id>` in Valkey
+      post-commit.  `UserUpdated` with `email_changed=false` triggers cache
+      eviction only; no notification row is written.  `UserProvisioned`
+      produces an `account.onboarding_complete` notification to the new user.
+      `UserDeleted` and `UserStatusChanged` are side-effect-only events — no
+      notification row is written; `UserDeleted` cancels delivery rows and
+      deactivates `push_devices`; `UserStatusChanged` cancels pending deliveries
+      when the new status is inactive or suspended.
+    servers:
+      - $ref: '#/servers/aws-sqs-production'
+    bindings:
+      sqs:
+        queue:
+          name: user-notification-q
+          fifoQueue: false
+          visibilityTimeout: 30
+          receiveMessageWaitTime: 20
+        deadLetterQueue:
+          name: user-notification-dlq
+          maxReceiveCount: 4
+          messageRetentionPeriod: 1209600
+        bindingVersion: 0.3.0
+    x-glue-registry: iam-user-events
+    x-source-sns-topic: iam.user.events
+    x-filter-policy:
+      event_type:
+        - UserUpdated
+        - UserProvisioned
+        - UserDeleted
+        - UserStatusChanged
+    messages:
+      UserUpdated:
+        $ref: '#/components/messages/UserUpdated'
+      UserProvisioned:
+        $ref: '#/components/messages/UserProvisioned'
+      UserDeleted:
+        $ref: '#/components/messages/UserDeleted'
+      UserStatusChanged:
+        $ref: '#/components/messages/UserStatusChanged'
+
+  delegation-notification-q:
+    address: delegation-notification-q
+    title: IAM Delegation Events — notification intake queue
+    description: |
+      Subscribes to `iam.delegation.events`.  `DelegationEscalationRequested`
+      uses a pre-resolved `recipient_ids` list from the Delegation Service
+      rather than a roster lookup.
+    servers:
+      - $ref: '#/servers/aws-sqs-production'
+    bindings:
+      sqs:
+        queue:
+          name: delegation-notification-q
+          fifoQueue: false
+          visibilityTimeout: 30
+          receiveMessageWaitTime: 20
+        deadLetterQueue:
+          name: delegation-notification-dlq
+          maxReceiveCount: 4
+          messageRetentionPeriod: 1209600
+        bindingVersion: 0.3.0
+    x-glue-registry: iam-delegation-events
+    x-source-sns-topic: iam.delegation.events
+    x-filter-policy:
+      event_type:
+        - DelegationStarted
+        - DelegationEnded
+        - DelegationReviewRequested
+        - DelegationEscalationRequested
+    messages:
+      DelegationStarted:
+        $ref: '#/components/messages/DelegationStarted'
+      DelegationEnded:
+        $ref: '#/components/messages/DelegationEnded'
+      DelegationReviewRequested:
+        $ref: '#/components/messages/DelegationReviewRequested'
+      DelegationEscalationRequested:
+        $ref: '#/components/messages/DelegationEscalationRequested'
+
+  wf-workflow-notification-q:
+    address: wf-workflow-notification-q
+    title: Workflow Events — notification intake queue
+    description: |
+      Subscribes to `wf-workflow-events`.  SLA warning and breach events use
+      collapse keys keyed on `task_id` to prevent duplicate notifications
+      within the collapse window (COLLAPSE-1/COLLAPSE-2).
+    servers:
+      - $ref: '#/servers/aws-sqs-production'
+    bindings:
+      sqs:
+        queue:
+          name: wf-workflow-notification-q
+          fifoQueue: false
+          visibilityTimeout: 30
+          receiveMessageWaitTime: 20
+        deadLetterQueue:
+          name: wf-workflow-notification-dlq
+          maxReceiveCount: 4
+          messageRetentionPeriod: 1209600
+        bindingVersion: 0.3.0
+    x-glue-registry: wf-workflow-events
+    x-source-sns-topic: wf-workflow-events
+    x-filter-policy:
+      event_type:
+        - WorkflowTaskCreated
+        - WorkflowTaskReassigned
+        - WorkflowTaskSlaWarning
+        - WorkflowTaskSlaBreached
+        - WorkflowInstanceFinished
+        - WorkflowTaskDeferred
+    messages:
+      WorkflowTaskCreated:
+        $ref: '#/components/messages/WorkflowTaskCreated'
+      WorkflowTaskReassigned:
+        $ref: '#/components/messages/WorkflowTaskReassigned'
+      WorkflowTaskSlaWarning:
+        $ref: '#/components/messages/WorkflowTaskSlaWarning'
+      WorkflowTaskSlaBreached:
+        $ref: '#/components/messages/WorkflowTaskSlaBreached'
+      WorkflowInstanceFinished:
+        $ref: '#/components/messages/WorkflowInstanceFinished'
+      WorkflowTaskDeferred:
+        $ref: '#/components/messages/WorkflowTaskDeferred'
+
+  tender-notification-q:
+    address: tender-notification-q
+    title: Tender Events — notification intake queue
+    description: |
+      Subscribes to `tender.events`.  Handles all 18 tender lifecycle event
+      types.  Recipient resolution uses tender team rosters sourced from the
+      Tender Service notification-context endpoint (Tender I-21 equivalent)
+      or pre-resolved `recipient_ids` / `user_id` depending on the event.
+      `TenderDeadlineApproaching` uses a per-tender collapse key.
+    servers:
+      - $ref: '#/servers/aws-sqs-production'
+    bindings:
+      sqs:
+        queue:
+          name: tender-notification-q
+          fifoQueue: false
+          visibilityTimeout: 30
+          receiveMessageWaitTime: 20
+        deadLetterQueue:
+          name: tender-notification-dlq
+          maxReceiveCount: 4
+          messageRetentionPeriod: 1209600
+        bindingVersion: 0.3.0
+    x-glue-registry: tender-events
+    x-source-sns-topic: tender.events
+    x-filter-policy:
+      event_type:
+        - TenderReceived
+        - TenderWon
+        - TenderLost
+        - TenderDeadlineApproaching
+        - TenderDeadlineMoved
+        - TenderAddendumReceived
+        - TenderAccessGranted
+        - TenderDecisionRecorded
+        - TenderSubmissionIssued
+        - TenderSubmissionResponseReceived
+        - TenderClarificationIssued
+        - TenderClarificationAnswered
+        - TenderRevisionStarted
+        - TenderGrantRequired
+        - TenderStageStartFailed
+        - TenderStageTriggerMet
+        - TenderRecommendationReady
+        - TenderTenantExportReady
+    messages:
+      TenderReceived:
+        $ref: '#/components/messages/TenderReceived'
+      TenderWon:
+        $ref: '#/components/messages/TenderWon'
+      TenderLost:
+        $ref: '#/components/messages/TenderLost'
+      TenderDeadlineApproaching:
+        $ref: '#/components/messages/TenderDeadlineApproaching'
+      TenderDeadlineMoved:
+        $ref: '#/components/messages/TenderDeadlineMoved'
+      TenderAddendumReceived:
+        $ref: '#/components/messages/TenderAddendumReceived'
+      TenderAccessGranted:
+        $ref: '#/components/messages/TenderAccessGranted'
+      TenderDecisionRecorded:
+        $ref: '#/components/messages/TenderDecisionRecorded'
+      TenderSubmissionIssued:
+        $ref: '#/components/messages/TenderSubmissionIssued'
+      TenderSubmissionResponseReceived:
+        $ref: '#/components/messages/TenderSubmissionResponseReceived'
+      TenderClarificationIssued:
+        $ref: '#/components/messages/TenderClarificationIssued'
+      TenderClarificationAnswered:
+        $ref: '#/components/messages/TenderClarificationAnswered'
+      TenderRevisionStarted:
+        $ref: '#/components/messages/TenderRevisionStarted'
+      TenderGrantRequired:
+        $ref: '#/components/messages/TenderGrantRequired'
+      TenderStageStartFailed:
+        $ref: '#/components/messages/TenderStageStartFailed'
+      TenderStageTriggerMet:
+        $ref: '#/components/messages/TenderStageTriggerMet'
+      TenderRecommendationReady:
+        $ref: '#/components/messages/TenderRecommendationReady'
+      TenderTenantExportReady:
+        $ref: '#/components/messages/TenderTenantExportReady'
+
+  billing-notification-q:
+    address: billing-notification-q
+    title: Billing + Usage Events — notification intake queue
+    description: |
+      Subscribes to both `billing.events` and `usage.events` SNS topics via
+      two separate SQS subscriptions (no filter policy — all billing and usage
+      event types are delivered).  Billing events that relate to tenant
+      suspension or reactivation are TENANT-GATE-1 exempt.
+      `TenantQuotaWarning` uses a per-tenant collapse key.
+    servers:
+      - $ref: '#/servers/aws-sqs-production'
+    bindings:
+      sqs:
+        queue:
+          name: billing-notification-q
+          fifoQueue: false
+          visibilityTimeout: 30
+          receiveMessageWaitTime: 20
+        deadLetterQueue:
+          name: billing-notification-dlq
+          maxReceiveCount: 4
+          messageRetentionPeriod: 1209600
+        bindingVersion: 0.3.0
+    x-glue-registry: billing-events
+    x-source-sns-topics:
+      - billing.events
+      - usage.events
+    x-filter-policy: null
+    messages:
+      TenantPaymentPastDue:
+        $ref: '#/components/messages/TenantPaymentPastDue'
+      TenantSubscriptionCancelled:
+        $ref: '#/components/messages/TenantSubscriptionCancelled'
+      TenantSubscriptionReactivated:
+        $ref: '#/components/messages/TenantSubscriptionReactivated'
+      TenantPlanChanged:
+        $ref: '#/components/messages/TenantPlanChanged'
+      TenantSeatsChanged:
+        $ref: '#/components/messages/TenantSeatsChanged'
+      TenantQuotaWarning:
+        $ref: '#/components/messages/TenantQuotaWarning'
+      TenantQuotaExceeded:
+        $ref: '#/components/messages/TenantQuotaExceeded'
+      TenantQuotaRestored:
+        $ref: '#/components/messages/TenantQuotaRestored'
+
+  llm-notification-q:
+    address: llm-notification-q
+    title: LLM Generation Events — notification intake queue
+    description: |
+      Subscribes to `llm.generation.events`.  All events target the user who
+      initiated the generation (`payload.user_id`).  `GenerationFailed` and
+      `GenerationSuspended` include email channel delivery; others are
+      inbox+push only.
+    servers:
+      - $ref: '#/servers/aws-sqs-production'
+    bindings:
+      sqs:
+        queue:
+          name: llm-notification-q
+          fifoQueue: false
+          visibilityTimeout: 30
+          receiveMessageWaitTime: 20
+        deadLetterQueue:
+          name: llm-notification-dlq
+          maxReceiveCount: 4
+          messageRetentionPeriod: 1209600
+        bindingVersion: 0.3.0
+    x-glue-registry: llm-generation-events
+    x-source-sns-topic: llm.generation.events
+    x-filter-policy:
+      event_type:
+        - OutlineReady
+        - GenerationCompleted
+        - GenerationFailed
+        - GenerationSuspended
+        - ArtefactRegenerated
+    messages:
+      OutlineReady:
+        $ref: '#/components/messages/OutlineReady'
+      GenerationCompleted:
+        $ref: '#/components/messages/GenerationCompleted'
+      GenerationFailed:
+        $ref: '#/components/messages/GenerationFailed'
+      GenerationSuspended:
+        $ref: '#/components/messages/GenerationSuspended'
+      ArtefactRegenerated:
+        $ref: '#/components/messages/ArtefactRegenerated'
+
+  # ── Outbound: SNS topics ─────────────────────────────────────────────────
+
+  notification-events-topic:
+    address: notification.events
+    title: Notification Events SNS topic
+    description: |
+      Outbound SNS topic carrying in-app inbox lifecycle events.
+      Published by the platform-events/v2 outbox runner after each
+      successful RunInTx commit (OUTBOX-1).  Consumers include
+      notification-api (real-time WebSocket push) and notification-jobs
+      (archiving and unread-count reconciliation).
+
+      Ordering guarantee: `NotificationCreated` rows are enqueued via
+      `outbox.EnqueueOrdered(tenant_id/notification_id)` so the outbox runner
+      publishes them in insert order per notification (OUTBOX-2).
+    servers:
+      - $ref: '#/servers/aws-sns-production'
+    bindings:
+      sns:
+        name: notification.events
+        bindingVersion: 0.1.0
+    x-glue-registry: notification-events
+    x-env-var: SNS_NOTIFICATION_EVENTS_TOPIC_ARN
+    messages:
+      NotificationCreated:
+        $ref: '#/components/messages/NotificationCreated'
+      NotificationRead:
+        $ref: '#/components/messages/NotificationRead'
+      NotificationDeliveryFailed:
+        $ref: '#/components/messages/NotificationDeliveryFailed'
+
+  notification-dispatch-topic:
+    address: notification-dispatch
+    title: Notification Dispatch SNS topic
+    description: |
+      Outbound SNS topic carrying per-channel delivery requests.  Each
+      message is published by the outbox runner for every non-held
+      `notification_deliveries` row (HOLD-1 — held rows do NOT produce
+      outbox entries).  `notification-dispatcher` subscribes with
+      per-channel SQS queues filtered on the `channel` SNS message
+      attribute.
+
+      `target_ref` in the payload is the hashed channel address (safe for
+      logging).  notification-dispatcher retrieves the KMS-encrypted
+      `target_address_enc` from `notification_deliveries` using `delivery_id`.
+    servers:
+      - $ref: '#/servers/aws-sns-production'
+    bindings:
+      sns:
+        name: notification-dispatch
+        bindingVersion: 0.1.0
+    x-glue-registry: notification-dispatch
+    x-env-var: SNS_NOTIFICATION_DISPATCH_TOPIC_ARN
+    messages:
+      EmailDeliveryRequested:
+        $ref: '#/components/messages/EmailDeliveryRequested'
+      PushDeliveryRequested:
+        $ref: '#/components/messages/PushDeliveryRequested'
+      SlackDeliveryRequested:
+        $ref: '#/components/messages/SlackDeliveryRequested'
+      TeamsDeliveryRequested:
+        $ref: '#/components/messages/TeamsDeliveryRequested'
+
+# ---------------------------------------------------------------------------
+# Operations
+# ---------------------------------------------------------------------------
+operations:
+
+  # ── Receive operations (inbound) ─────────────────────────────────────────
+
+  receiveAuthEvents:
+    action: receive
+    channel:
+      $ref: '#/channels/auth-notification-q'
+    title: Consume IAM auth lifecycle events
+    description: >
+      Consumes PasswordReset, MFAEnrolled, MFAReset, and AccountLockedOut
+      events from `auth-notification-q` and projects them to the
+      notifications inbox.
+    messages:
+      - $ref: '#/channels/auth-notification-q/messages/PasswordReset'
+      - $ref: '#/channels/auth-notification-q/messages/MFAEnrolled'
+      - $ref: '#/channels/auth-notification-q/messages/MFAReset'
+      - $ref: '#/channels/auth-notification-q/messages/AccountLockedOut'
+
+  receiveMembershipEvents:
+    action: receive
+    channel:
+      $ref: '#/channels/membership-notification-q'
+    title: Consume IAM membership lifecycle events
+    description: >
+      Consumes department/role grant and revoke events from
+      `membership-notification-q`.  MembershipRevoked additionally sets the
+      cascade-hold Valkey key.  TenantMembershipsPurged is side-effect-only —
+      no notification row written; uninstalls Slack/Teams integrations.
+    messages:
+      - $ref: '#/channels/membership-notification-q/messages/DepartmentMembershipGranted'
+      - $ref: '#/channels/membership-notification-q/messages/DepartmentMembershipRevoked'
+      - $ref: '#/channels/membership-notification-q/messages/DepartmentMembershipLevelChanged'
+      - $ref: '#/channels/membership-notification-q/messages/TenantRoleGranted'
+      - $ref: '#/channels/membership-notification-q/messages/TenantRoleRevoked'
+      - $ref: '#/channels/membership-notification-q/messages/MembershipRevoked'
+      - $ref: '#/channels/membership-notification-q/messages/MFAReset'
+      - $ref: '#/channels/membership-notification-q/messages/UserProvisioned'
+      - $ref: '#/channels/membership-notification-q/messages/TenantMembershipsPurged'
+
+  receiveTenantEvents:
+    action: receive
+    channel:
+      $ref: '#/channels/tenant-notification-q'
+    title: Consume IAM tenant lifecycle events
+    description: >
+      TenantCreated is consumed for Valkey cache warm-up only (no rows
+      written).  TenantSuspended and TenantReactivated are TENANT-GATE-1
+      exempt.  TrialExpired produces a tenant.trial_expired notification.
+      TenantConverted and DirectPaidSignup produce tenant.welcome_paid.
+      TenantSettingChanged is cache-eviction-only (no notification row).
+    messages:
+      - $ref: '#/channels/tenant-notification-q/messages/TenantCreated'
+      - $ref: '#/channels/tenant-notification-q/messages/TrialStarted'
+      - $ref: '#/channels/tenant-notification-q/messages/TenantSuspended'
+      - $ref: '#/channels/tenant-notification-q/messages/TenantReactivated'
+      - $ref: '#/channels/tenant-notification-q/messages/TrialExpired'
+      - $ref: '#/channels/tenant-notification-q/messages/TenantConverted'
+      - $ref: '#/channels/tenant-notification-q/messages/DirectPaidSignup'
+      - $ref: '#/channels/tenant-notification-q/messages/TenantSettingChanged'
+
+  receiveUserEvents:
+    action: receive
+    channel:
+      $ref: '#/channels/user-notification-q'
+    title: Consume IAM user profile update events
+    description: >
+      UserUpdated with email_changed=true produces a notification and
+      invalidates the contact/prefs Valkey cache.  UserUpdated with
+      email_changed=false causes cache eviction only.  UserProvisioned
+      produces account.onboarding_complete.  UserDeleted and UserStatusChanged
+      are side-effect-only (delivery cleanup; no notification row written).
+    messages:
+      - $ref: '#/channels/user-notification-q/messages/UserUpdated'
+      - $ref: '#/channels/user-notification-q/messages/UserProvisioned'
+      - $ref: '#/channels/user-notification-q/messages/UserDeleted'
+      - $ref: '#/channels/user-notification-q/messages/UserStatusChanged'
+
+  receiveDelegationEvents:
+    action: receive
+    channel:
+      $ref: '#/channels/delegation-notification-q'
+    title: Consume delegation lifecycle events
+    messages:
+      - $ref: '#/channels/delegation-notification-q/messages/DelegationStarted'
+      - $ref: '#/channels/delegation-notification-q/messages/DelegationEnded'
+      - $ref: '#/channels/delegation-notification-q/messages/DelegationReviewRequested'
+      - $ref: '#/channels/delegation-notification-q/messages/DelegationEscalationRequested'
+
+  receiveWorkflowEvents:
+    action: receive
+    channel:
+      $ref: '#/channels/wf-workflow-notification-q'
+    title: Consume workflow task events
+    description: >
+      WorkflowTaskDeferred sets a notif:dedup:defer marker in Valkey (7-day TTL,
+      DEDUP-2) but writes no notification row.
+    messages:
+      - $ref: '#/channels/wf-workflow-notification-q/messages/WorkflowTaskCreated'
+      - $ref: '#/channels/wf-workflow-notification-q/messages/WorkflowTaskReassigned'
+      - $ref: '#/channels/wf-workflow-notification-q/messages/WorkflowTaskSlaWarning'
+      - $ref: '#/channels/wf-workflow-notification-q/messages/WorkflowTaskSlaBreached'
+      - $ref: '#/channels/wf-workflow-notification-q/messages/WorkflowInstanceFinished'
+      - $ref: '#/channels/wf-workflow-notification-q/messages/WorkflowTaskDeferred'
+
+  receiveTenderEvents:
+    action: receive
+    channel:
+      $ref: '#/channels/tender-notification-q'
+    title: Consume tender lifecycle events (all 18 types)
+    messages:
+      - $ref: '#/channels/tender-notification-q/messages/TenderReceived'
+      - $ref: '#/channels/tender-notification-q/messages/TenderWon'
+      - $ref: '#/channels/tender-notification-q/messages/TenderLost'
+      - $ref: '#/channels/tender-notification-q/messages/TenderDeadlineApproaching'
+      - $ref: '#/channels/tender-notification-q/messages/TenderDeadlineMoved'
+      - $ref: '#/channels/tender-notification-q/messages/TenderAddendumReceived'
+      - $ref: '#/channels/tender-notification-q/messages/TenderAccessGranted'
+      - $ref: '#/channels/tender-notification-q/messages/TenderDecisionRecorded'
+      - $ref: '#/channels/tender-notification-q/messages/TenderSubmissionIssued'
+      - $ref: '#/channels/tender-notification-q/messages/TenderSubmissionResponseReceived'
+      - $ref: '#/channels/tender-notification-q/messages/TenderClarificationIssued'
+      - $ref: '#/channels/tender-notification-q/messages/TenderClarificationAnswered'
+      - $ref: '#/channels/tender-notification-q/messages/TenderRevisionStarted'
+      - $ref: '#/channels/tender-notification-q/messages/TenderGrantRequired'
+      - $ref: '#/channels/tender-notification-q/messages/TenderStageStartFailed'
+      - $ref: '#/channels/tender-notification-q/messages/TenderStageTriggerMet'
+      - $ref: '#/channels/tender-notification-q/messages/TenderRecommendationReady'
+      - $ref: '#/channels/tender-notification-q/messages/TenderTenantExportReady'
+
+  receiveBillingEvents:
+    action: receive
+    channel:
+      $ref: '#/channels/billing-notification-q'
+    title: Consume billing and usage events
+    messages:
+      - $ref: '#/channels/billing-notification-q/messages/TenantPaymentPastDue'
+      - $ref: '#/channels/billing-notification-q/messages/TenantSubscriptionCancelled'
+      - $ref: '#/channels/billing-notification-q/messages/TenantSubscriptionReactivated'
+      - $ref: '#/channels/billing-notification-q/messages/TenantPlanChanged'
+      - $ref: '#/channels/billing-notification-q/messages/TenantSeatsChanged'
+      - $ref: '#/channels/billing-notification-q/messages/TenantQuotaWarning'
+      - $ref: '#/channels/billing-notification-q/messages/TenantQuotaExceeded'
+      - $ref: '#/channels/billing-notification-q/messages/TenantQuotaRestored'
+
+  receiveLlmEvents:
+    action: receive
+    channel:
+      $ref: '#/channels/llm-notification-q'
+    title: Consume LLM generation lifecycle events
+    messages:
+      - $ref: '#/channels/llm-notification-q/messages/OutlineReady'
+      - $ref: '#/channels/llm-notification-q/messages/GenerationCompleted'
+      - $ref: '#/channels/llm-notification-q/messages/GenerationFailed'
+      - $ref: '#/channels/llm-notification-q/messages/GenerationSuspended'
+      - $ref: '#/channels/llm-notification-q/messages/ArtefactRegenerated'
+
+  # ── Send operations (outbound) ───────────────────────────────────────────
+
+  publishNotificationEvents:
+    action: send
+    channel:
+      $ref: '#/channels/notification-events-topic'
+    title: Publish in-app inbox lifecycle events
+    description: >
+      Published by the outbox runner after each successful RunInTx commit.
+      Consumers: notification-api (WebSocket push), notification-jobs
+      (archiving/unread reconciliation).
+    messages:
+      - $ref: '#/channels/notification-events-topic/messages/NotificationCreated'
+      - $ref: '#/channels/notification-events-topic/messages/NotificationRead'
+      - $ref: '#/channels/notification-events-topic/messages/NotificationDeliveryFailed'
+
+  publishDispatchRequests:
+    action: send
+    channel:
+      $ref: '#/channels/notification-dispatch-topic'
+    title: Publish per-channel delivery request events
+    description: >
+      Published by the outbox runner for every non-held channel delivery row.
+      notification-dispatcher consumes these via per-channel SQS filter
+      subscriptions.
+    messages:
+      - $ref: '#/channels/notification-dispatch-topic/messages/EmailDeliveryRequested'
+      - $ref: '#/channels/notification-dispatch-topic/messages/PushDeliveryRequested'
+      - $ref: '#/channels/notification-dispatch-topic/messages/SlackDeliveryRequested'
+      - $ref: '#/channels/notification-dispatch-topic/messages/TeamsDeliveryRequested'
+
+# ---------------------------------------------------------------------------
+# Components
+# ---------------------------------------------------------------------------
+components:
+
+  # ── Security schemes ──────────────────────────────────────────────────────
+  securitySchemes:
+    iamRole:
+      type: asymmetricEncryption
+      description: >
+        AWS IAM role assumed by the notification-router Kubernetes service
+        account via IRSA (IAM Roles for Service Accounts).  The role grants
+        SQS ReceiveMessage/DeleteMessage/ChangeMessageVisibility on intake
+        queues and SNS Publish on outbound topics.
+
+  # ── Shared schema traits ──────────────────────────────────────────────────
+  schemas:
+
+    CloudEventEnvelope:
+      type: object
+      description: >
+        Common CloudEvents 1.0 envelope fields present on every event consumed
+        by this service.  The `type` field is namespaced as
+        `<domain>.<resource>.events.<EventType>` (e.g.
+        `iam.auth.events.PasswordReset`).
+      required:
+        - id
+        - source
+        - type
+        - time
+        - tenant_id
+      properties:
+        id:
+          type: string
+          format: uuid
+          description: >
+            CloudEvents `id`.  Globally unique per event occurrence.
+            Used as `source_event_id` in the notifications table.
+        source:
+          type: string
+          description: >
+            Producing service identifier (e.g. `iam-auth`, `tender-service`).
+        type:
+          type: string
+          description: >
+            CloudEvents `type` — fully-qualified event type string.
+        time:
+          type: string
+          format: date-time
+          description: >
+            CloudEvents `time` (RFC 3339).  Stored verbatim as
+            `notifications.created_at` to preserve event timeline.
+        tenant_id:
+          type: string
+          format: uuid
+          description: >
+            Tenant that owns this event.  Bound to `app.tenant_id` GUC on
+            every INSERT (RLS-6).
+
+    UUIDv5NotificationId:
+      type: string
+      format: uuid
+      description: >
+        UUIDv5 derived as
+        `UUIDv5(namespace_oid, source_event_id || ":" || user_id || ":" || type_code)`.
+        Guarantees idempotent replay (IDEMP-1).
+
+    UUIDv5DeliveryId:
+      type: string
+      format: uuid
+      description: >
+        UUIDv5 derived as
+        `UUIDv5(namespace_oid, notification_id || ":" || channel || ":" || target_ref)`.
+        Guarantees idempotent replay (IDEMP-2).
+
+    NotifUrgency:
+      type: string
+      enum:
+        - low
+        - normal
+        - high
+        - critical
+      description: >
+        Notification urgency level.  Maps directly to the `notif_urgency`
+        PostgreSQL enum.
+
+    NotifChannel:
+      type: string
+      enum:
+        - inbox
+        - email
+        - push
+        - slack
+        - teams
+      description: >
+        Delivery channel.  Maps directly to the `notif_channel` PostgreSQL enum.
+
+  # ── Messages ──────────────────────────────────────────────────────────────
+  messages:
+
+    # ── Produced messages ─────────────────────────────────────────────────
+
+    NotificationCreated:
+      name: NotificationCreated
+      title: Notification Created
+      summary: >
+        Emitted to `notification.events` SNS after a `notifications` row is
+        committed.  One message per recipient per source event (after collapse
+        resolution).
+      description: |
+        Produced by the platform-events/v2 outbox runner (OUTBOX-1).
+        Ordering key: `tenant_id/notification_id` (OUTBOX-2).
+
+        **Consumers:** notification-api (WebSocket real-time push to the
+        affected user), notification-jobs (archiving, unread-count
+        reconciliation).
+      contentType: application/vnd.apache.avro+glue
+      bindings:
+        sns:
+          messageAttributes:
+            event_type:
+              dataType: String
+              value: NotificationCreated
+          bindingVersion: 0.1.0
+      x-glue-registry: notification-events
+      x-glue-schema-name: NotificationCreated
+      x-lifecycle:
+        status: active
+        since: 0.1.0
+        deprecatedAt: null
+        removedAt: null
+      x-version-governance:
+        breakingChangePolicy: >
+          Adding new optional fields is non-breaking.  Removing fields,
+          changing field types, or adding required fields requires a major
+          version bump and dual-publishing period of at minimum 2 sprint
+          cycles.
+        schemaEvolutionStrategy: Avro schema evolution (BACKWARD_TRANSITIVE)
+        registryCompatibilityMode: BACKWARD_TRANSITIVE
+      headers:
+        type: object
+        properties:
+          glue-header:
+            type: string
+            description: >
+              18-byte AWS Glue Schema Registry binary header
+              (magic byte 0x03 + 1 compression byte + 16-byte schema version UUID).
+      payload:
+        type: object
+        required:
+          - id
+          - source
+          - type
+          - time
+          - tenant_id
+          - notification_id
+          - user_id
+          - type_code
+          - urgency
+          - channel_count
+        properties:
+          id:
+            type: string
+            format: uuid
+            description: UUIDv7 — unique per outbox publication.
+          source:
+            type: string
+            const: notification-router
+          type:
+            type: string
+            const: notification.events.NotificationCreated
+          time:
+            type: string
+            format: date-time
+            description: RFC 3339 timestamp of publication.
+          tenant_id:
+            type: string
+            format: uuid
+          notification_id:
+            $ref: '#/components/schemas/UUIDv5NotificationId'
+          user_id:
+            type: string
+            format: uuid
+            description: Recipient user.
+          type_code:
+            type: string
+            description: >
+              Notification catalog type code (e.g. `auth.password_reset`,
+              `work.task_assigned`).  One of 67 values defined in
+              notification-common.
+          urgency:
+            $ref: '#/components/schemas/NotifUrgency'
+          title:
+            type: string
+            description: >
+              Rendered notification title.  Present when the catalog rule
+              provides a title template.
+          deep_link:
+            type: string
+            description: Optional deep-link URI for in-app navigation.
+          created_at:
+            type: string
+            format: date-time
+            description: >
+              Source event's CloudEvents `time` (not publish time).  Matches
+              `notifications.created_at`.
+          collapse_count:
+            type: integer
+            minimum: 1
+            description: >
+              Number of source events collapsed into this notification.
+              1 = no collapse occurred.  Incremented by CollapseService
+              (COLLAPSE-1) when subsequent events within COLLAPSE_WINDOW
+              update an existing unread notification row.
+          channel_count:
+            type: integer
+            minimum: 0
+            description: >
+              Number of `notification_deliveries` rows written (excluding
+              inbox).  0 = inbox-only notification.
+
+    NotificationRead:
+      name: NotificationRead
+      title: Notification Read
+      summary: >
+        Emitted to `notification.events` SNS when a user marks one or more
+        notifications as read.  Produced by notification-api (not by this
+        service) but relayed through this service's outbox runner (OUTBOX-1).
+      description: |
+        Although this service does not originate `NotificationRead` events,
+        it runs the only outbox runner in the domain (OUTBOX-1).  notification-api
+        INSERTs outbox rows; this service's runner publishes them.
+      contentType: application/vnd.apache.avro+glue
+      bindings:
+        sns:
+          messageAttributes:
+            event_type:
+              dataType: String
+              value: NotificationRead
+          bindingVersion: 0.1.0
+      x-glue-registry: notification-events
+      x-glue-schema-name: NotificationRead
+      x-lifecycle:
+        status: active
+        since: 0.1.0
+        deprecatedAt: null
+        removedAt: null
+      x-version-governance:
+        breakingChangePolicy: >
+          Adding new optional fields is non-breaking.  Schema changes follow
+          Avro BACKWARD_TRANSITIVE compatibility.
+        schemaEvolutionStrategy: Avro schema evolution (BACKWARD_TRANSITIVE)
+        registryCompatibilityMode: BACKWARD_TRANSITIVE
+      headers:
+        type: object
+        properties:
+          glue-header:
+            type: string
+            description: 18-byte AWS Glue Schema Registry binary header.
+      payload:
+        type: object
+        required:
+          - id
+          - source
+          - type
+          - time
+          - tenant_id
+          - user_id
+          - notification_ids
+        properties:
+          id:
+            type: string
+            format: uuid
+            description: UUIDv7 — unique per outbox publication.
+          source:
+            type: string
+            const: notification-api
+            description: >
+              This event originates from notification-api; the router merely
+              relays it via the outbox runner.
+          type:
+            type: string
+            const: notification.events.NotificationRead
+          time:
+            type: string
+            format: date-time
+          tenant_id:
+            type: string
+            format: uuid
+          user_id:
+            type: string
+            format: uuid
+          notification_ids:
+            type: array
+            items:
+              type: string
+              format: uuid
+            minItems: 1
+            description: >
+              IDs of notifications marked as read.  Consumers should
+              decrement unread counters for these IDs.
+          all_before:
+            type: string
+            format: date-time
+            description: >
+              Optional.  When set, all notifications with `created_at` ≤ this
+              timestamp are considered read for the given user (mark-all-read
+              operation).
+
+    NotificationDeliveryFailed:
+      name: NotificationDeliveryFailed
+      title: Notification Delivery Failed
+      summary: >
+        Emitted to `notification.events` SNS when notification-dispatcher
+        exhausts all retry attempts for a delivery row and transitions its
+        status to `failed`.  Relayed via the outbox runner.
+      description: |
+        Published after `notification_deliveries.status` is updated to
+        `failed` by notification-dispatcher.  Downstream consumers (e.g.
+        notification-api) may surface a delivery failure badge in the inbox UI.
+      contentType: application/vnd.apache.avro+glue
+      bindings:
+        sns:
+          messageAttributes:
+            event_type:
+              dataType: String
+              value: NotificationDeliveryFailed
+          bindingVersion: 0.1.0
+      x-glue-registry: notification-events
+      x-glue-schema-name: NotificationDeliveryFailed
+      x-lifecycle:
+        status: active
+        since: 0.1.0
+        deprecatedAt: null
+        removedAt: null
+      x-version-governance:
+        breakingChangePolicy: >
+          Adding new optional fields is non-breaking.  Schema changes follow
+          Avro BACKWARD_TRANSITIVE compatibility.
+        schemaEvolutionStrategy: Avro schema evolution (BACKWARD_TRANSITIVE)
+        registryCompatibilityMode: BACKWARD_TRANSITIVE
+      headers:
+        type: object
+        properties:
+          glue-header:
+            type: string
+            description: 18-byte AWS Glue Schema Registry binary header.
+      payload:
+        type: object
+        required:
+          - id
+          - source
+          - type
+          - time
+          - tenant_id
+          - delivery_id
+          - notification_created_at
+        properties:
+          id:
+            type: string
+            format: uuid
+            description: UUIDv7 — unique per outbox publication.
+          source:
+            type: string
+            const: notification-dispatcher
+            description: >
+              Delivery failure events originate from notification-dispatcher;
+              the router relays them.
+          type:
+            type: string
+            const: notification.events.NotificationDeliveryFailed
+          time:
+            type: string
+            format: date-time
+          tenant_id:
+            type: string
+            format: uuid
+          delivery_id:
+            $ref: '#/components/schemas/UUIDv5DeliveryId'
+          notification_created_at:
+            type: string
+            format: date-time
+            description: >
+              Partition key of the `notification_deliveries` row.  Required
+              for partition-pruned lookups.
+
+    EmailDeliveryRequested:
+      name: EmailDeliveryRequested
+      title: Email Delivery Requested
+      summary: >
+        Published to `notification-dispatch` SNS for each `email`
+        `notification_deliveries` row with `status=pending`.  Consumed by
+        notification-dispatcher's email worker queue.
+      description: |
+        One message per delivery row.  `target_ref` is the SHA-256 hash of
+        the recipient email address (safe for structured logging and
+        deduplication).  notification-dispatcher fetches the KMS-encrypted
+        `target_address_enc` from the DB using `delivery_id`.
+
+        **Not published for held deliveries** (HOLD-1 — cascade-hold rows
+        have `status=held` and no outbox entry).
+      contentType: application/vnd.apache.avro+glue
+      bindings:
+        sns:
+          messageAttributes:
+            event_type:
+              dataType: String
+              value: EmailDeliveryRequested
+            channel:
+              dataType: String
+              value: email
+          bindingVersion: 0.1.0
+      x-glue-registry: notification-dispatch
+      x-glue-schema-name: EmailDeliveryRequested
+      x-lifecycle:
+        status: active
+        since: 0.1.0
+        deprecatedAt: null
+        removedAt: null
+      x-version-governance:
+        breakingChangePolicy: >
+          Adding optional fields is non-breaking.  Removing or renaming
+          fields requires a versioned migration with notification-dispatcher
+          deployed first.
+        schemaEvolutionStrategy: Avro schema evolution (BACKWARD_TRANSITIVE)
+        registryCompatibilityMode: BACKWARD_TRANSITIVE
+      headers:
+        type: object
+        properties:
+          glue-header:
+            type: string
+            description: 18-byte AWS Glue Schema Registry binary header.
+      payload:
+        type: object
+        required:
+          - id
+          - source
+          - type
+          - time
+          - tenant_id
+          - notification_id
+          - notification_created_at
+          - delivery_id
+          - type_code
+          - urgency
+          - locale
+          - target_ref
+        properties:
+          id:
+            type: string
+            format: uuid
+            description: UUIDv7 — unique per outbox publication.
+          source:
+            type: string
+            const: notification-router
+          type:
+            type: string
+            const: notification.dispatch.EmailDeliveryRequested
+          time:
+            type: string
+            format: date-time
+          tenant_id:
+            type: string
+            format: uuid
+          notification_id:
+            $ref: '#/components/schemas/UUIDv5NotificationId'
+          notification_created_at:
+            type: string
+            format: date-time
+            description: Partition key for the parent `notifications` row.
+          delivery_id:
+            $ref: '#/components/schemas/UUIDv5DeliveryId'
+          type_code:
+            type: string
+            description: Notification catalog type code.
+          urgency:
+            $ref: '#/components/schemas/NotifUrgency'
+          locale:
+            type: string
+            description: >
+              BCP-47 locale string (e.g. `en-US`).  Used by
+              notification-dispatcher to select the correct email template.
+          target_ref:
+            type: string
+            description: >
+              SHA-256 hash of the recipient email address.  Safe for logs.
+              notification-dispatcher reads `target_address_enc` for the
+              actual encrypted address.
+
+    PushDeliveryRequested:
+      name: PushDeliveryRequested
+      title: Push Delivery Requested
+      summary: >
+        Published to `notification-dispatch` SNS for each `push`
+        `notification_deliveries` row with `status=pending`.  Consumed by
+        notification-dispatcher's push worker queue.
+      contentType: application/vnd.apache.avro+glue
+      bindings:
+        sns:
+          messageAttributes:
+            event_type:
+              dataType: String
+              value: PushDeliveryRequested
+            channel:
+              dataType: String
+              value: push
+          bindingVersion: 0.1.0
+      x-glue-registry: notification-dispatch
+      x-glue-schema-name: PushDeliveryRequested
+      x-lifecycle:
+        status: active
+        since: 0.1.0
+        deprecatedAt: null
+        removedAt: null
+      x-version-governance:
+        breakingChangePolicy: >
+          Adding optional fields is non-breaking.  Structural changes
+          require coordinated deploy with notification-dispatcher.
+        schemaEvolutionStrategy: Avro schema evolution (BACKWARD_TRANSITIVE)
+        registryCompatibilityMode: BACKWARD_TRANSITIVE
+      headers:
+        type: object
+        properties:
+          glue-header:
+            type: string
+            description: 18-byte AWS Glue Schema Registry binary header.
+      payload:
+        type: object
+        required:
+          - id
+          - source
+          - type
+          - time
+          - tenant_id
+          - notification_id
+          - notification_created_at
+          - delivery_id
+          - type_code
+          - urgency
+          - locale
+          - target_ref
+        properties:
+          id:
+            type: string
+            format: uuid
+          source:
+            type: string
+            const: notification-router
+          type:
+            type: string
+            const: notification.dispatch.PushDeliveryRequested
+          time:
+            type: string
+            format: date-time
+          tenant_id:
+            type: string
+            format: uuid
+          notification_id:
+            $ref: '#/components/schemas/UUIDv5NotificationId'
+          notification_created_at:
+            type: string
+            format: date-time
+          delivery_id:
+            $ref: '#/components/schemas/UUIDv5DeliveryId'
+          type_code:
+            type: string
+          urgency:
+            $ref: '#/components/schemas/NotifUrgency'
+          locale:
+            type: string
+          target_ref:
+            type: string
+            description: >
+              SHA-256 hash of the device push token.
+
+    SlackDeliveryRequested:
+      name: SlackDeliveryRequested
+      title: Slack Delivery Requested
+      summary: >
+        Published to `notification-dispatch` SNS for each `slack`
+        `notification_deliveries` row with `status=pending`.  Consumed by
+        notification-dispatcher's Slack worker queue.
+      contentType: application/vnd.apache.avro+glue
+      bindings:
+        sns:
+          messageAttributes:
+            event_type:
+              dataType: String
+              value: SlackDeliveryRequested
+            channel:
+              dataType: String
+              value: slack
+          bindingVersion: 0.1.0
+      x-glue-registry: notification-dispatch
+      x-glue-schema-name: SlackDeliveryRequested
+      x-lifecycle:
+        status: active
+        since: 0.1.0
+        deprecatedAt: null
+        removedAt: null
+      x-version-governance:
+        breakingChangePolicy: >
+          Adding optional fields is non-breaking.  Structural changes
+          require coordinated deploy with notification-dispatcher.
+        schemaEvolutionStrategy: Avro schema evolution (BACKWARD_TRANSITIVE)
+        registryCompatibilityMode: BACKWARD_TRANSITIVE
+      headers:
+        type: object
+        properties:
+          glue-header:
+            type: string
+            description: 18-byte AWS Glue Schema Registry binary header.
+      payload:
+        type: object
+        required:
+          - id
+          - source
+          - type
+          - time
+          - tenant_id
+          - notification_id
+          - notification_created_at
+          - delivery_id
+          - type_code
+          - urgency
+          - locale
+          - target_ref
+        properties:
+          id:
+            type: string
+            format: uuid
+          source:
+            type: string
+            const: notification-router
+          type:
+            type: string
+            const: notification.dispatch.SlackDeliveryRequested
+          time:
+            type: string
+            format: date-time
+          tenant_id:
+            type: string
+            format: uuid
+          notification_id:
+            $ref: '#/components/schemas/UUIDv5NotificationId'
+          notification_created_at:
+            type: string
+            format: date-time
+          delivery_id:
+            $ref: '#/components/schemas/UUIDv5DeliveryId'
+          type_code:
+            type: string
+          urgency:
+            $ref: '#/components/schemas/NotifUrgency'
+          locale:
+            type: string
+          target_ref:
+            type: string
+            description: >
+              Hashed Slack channel or DM target reference.  notification-dispatcher
+              resolves the actual credential via `chat_integrations` /
+              `chat_user_links`.
+
+    TeamsDeliveryRequested:
+      name: TeamsDeliveryRequested
+      title: Microsoft Teams Delivery Requested
+      summary: >
+        Published to `notification-dispatch` SNS for each `teams`
+        `notification_deliveries` row with `status=pending`.  Consumed by
+        notification-dispatcher's Teams worker queue.
+      contentType: application/vnd.apache.avro+glue
+      bindings:
+        sns:
+          messageAttributes:
+            event_type:
+              dataType: String
+              value: TeamsDeliveryRequested
+            channel:
+              dataType: String
+              value: teams
+          bindingVersion: 0.1.0
+      x-glue-registry: notification-dispatch
+      x-glue-schema-name: TeamsDeliveryRequested
+      x-lifecycle:
+        status: active
+        since: 0.1.0
+        deprecatedAt: null
+        removedAt: null
+      x-version-governance:
+        breakingChangePolicy: >
+          Adding optional fields is non-breaking.  Structural changes
+          require coordinated deploy with notification-dispatcher.
+        schemaEvolutionStrategy: Avro schema evolution (BACKWARD_TRANSITIVE)
+        registryCompatibilityMode: BACKWARD_TRANSITIVE
+      headers:
+        type: object
+        properties:
+          glue-header:
+            type: string
+            description: 18-byte AWS Glue Schema Registry binary header.
+      payload:
+        type: object
+        required:
+          - id
+          - source
+          - type
+          - time
+          - tenant_id
+          - notification_id
+          - notification_created_at
+          - delivery_id
+          - type_code
+          - urgency
+          - locale
+          - target_ref
+        properties:
+          id:
+            type: string
+            format: uuid
+          source:
+            type: string
+            const: notification-router
+          type:
+            type: string
+            const: notification.dispatch.TeamsDeliveryRequested
+          time:
+            type: string
+            format: date-time
+          tenant_id:
+            type: string
+            format: uuid
+          notification_id:
+            $ref: '#/components/schemas/UUIDv5NotificationId'
+          notification_created_at:
+            type: string
+            format: date-time
+          delivery_id:
+            $ref: '#/components/schemas/UUIDv5DeliveryId'
+          type_code:
+            type: string
+          urgency:
+            $ref: '#/components/schemas/NotifUrgency'
+          locale:
+            type: string
+          target_ref:
+            type: string
+            description: >
+              Hashed Teams channel or user target reference.  notification-dispatcher
+              resolves the actual credential via `chat_integrations` /
+              `chat_user_links`.
+
+    # ── Consumed messages — Auth ──────────────────────────────────────────
+
+    PasswordReset:
+      name: PasswordReset
+      title: Password Reset (IAM Auth)
+      summary: User requested or was forced to reset their password.
+      contentType: application/vnd.apache.avro+glue
+      x-glue-registry: iam-auth-events
+      x-notification-type-code: auth.password_reset
+      x-recipient-strategy: payload.user_id
+      x-channels:
+        - inbox
+        - email
+      x-lifecycle:
+        status: active
+        since: 0.1.0
+        deprecatedAt: null
+        removedAt: null
+      x-version-governance:
+        schemaEvolutionStrategy: Avro schema evolution (BACKWARD_TRANSITIVE)
+        registryCompatibilityMode: BACKWARD_TRANSITIVE
+        owner: iam-auth
+      payload:
+        allOf:
+          - $ref: '#/components/schemas/CloudEventEnvelope'
+          - type: object
+            required:
+              - user_id
+              - actor_id
+            properties:
+              user_id:
+                type: string
+                format: uuid
+              actor_id:
+                type: string
+                format: uuid
+
+    MFAEnrolled:
+      name: MFAEnrolled
+      title: MFA Enrolled (IAM Auth)
+      summary: User enrolled a new MFA device.
+      contentType: application/vnd.apache.avro+glue
+      x-glue-registry: iam-auth-events
+      x-notification-type-code: auth.mfa_enrolled
+      x-recipient-strategy: payload.user_id
+      x-channels:
+        - inbox
+        - email
+      x-lifecycle:
+        status: active
+        since: 0.1.0
+        deprecatedAt: null
+        removedAt: null
+      x-version-governance:
+        schemaEvolutionStrategy: Avro schema evolution (BACKWARD_TRANSITIVE)
+        registryCompatibilityMode: BACKWARD_TRANSITIVE
+        owner: iam-auth
+      payload:
+        allOf:
+          - $ref: '#/components/schemas/CloudEventEnvelope'
+          - type: object
+            required:
+              - user_id
+              - actor_id
+            properties:
+              user_id:
+                type: string
+                format: uuid
+              actor_id:
+                type: string
+                format: uuid
+
+    MFAReset:
+      name: MFAReset
+      title: MFA Reset (IAM Auth / Membership)
+      summary: >
+        MFA reset event routed to both `auth-notification-q` and
+        `membership-notification-q`.  When `actor_id == user_id` it is a
+        self-service reset (`auth.mfa_reset_self`); when `actor_id != user_id`
+        it is an admin-initiated reset (`auth.mfa_reset_admin`).
+      contentType: application/vnd.apache.avro+glue
+      x-glue-registry: iam-auth-events
+      x-notification-type-codes:
+        - auth.mfa_reset_self
+        - auth.mfa_reset_admin
+      x-recipient-strategy: payload.user_id
+      x-channels:
+        - inbox
+        - email
+      x-lifecycle:
+        status: active
+        since: 0.1.0
+        deprecatedAt: null
+        removedAt: null
+      x-version-governance:
+        schemaEvolutionStrategy: Avro schema evolution (BACKWARD_TRANSITIVE)
+        registryCompatibilityMode: BACKWARD_TRANSITIVE
+        owner: iam-auth
+      payload:
+        allOf:
+          - $ref: '#/components/schemas/CloudEventEnvelope'
+          - type: object
+            required:
+              - user_id
+              - actor_id
+            properties:
+              user_id:
+                type: string
+                format: uuid
+              actor_id:
+                type: string
+                format: uuid
+
+    AccountLockedOut:
+      name: AccountLockedOut
+      title: Account Locked Out (IAM Auth)
+      summary: User account was locked due to excessive failed authentication attempts.
+      contentType: application/vnd.apache.avro+glue
+      x-glue-registry: iam-auth-events
+      x-notification-type-code: auth.account_locked
+      x-recipient-strategy: payload.user_id
+      x-channels:
+        - inbox
+        - email
+        - push
+      x-lifecycle:
+        status: active
+        since: 0.1.0
+        deprecatedAt: null
+        removedAt: null
+      x-version-governance:
+        schemaEvolutionStrategy: Avro schema evolution (BACKWARD_TRANSITIVE)
+        registryCompatibilityMode: BACKWARD_TRANSITIVE
+        owner: iam-auth
+      payload:
+        allOf:
+          - $ref: '#/components/schemas/CloudEventEnvelope'
+          - type: object
+            required:
+              - user_id
+              - actor_id
+            properties:
+              user_id:
+                type: string
+                format: uuid
+              actor_id:
+                type: string
+                format: uuid
+
+    # ── Consumed messages — Membership ────────────────────────────────────
+
+    DepartmentMembershipGranted:
+      name: DepartmentMembershipGranted
+      title: Department Membership Granted
+      contentType: application/vnd.apache.avro+glue
+      x-glue-registry: iam-membership-events
+      x-notification-type-code: membership.dept_access_granted
+      x-recipient-strategy: payload.user_id
+      x-channels:
+        - inbox
+        - email
+      x-lifecycle:
+        status: active
+        since: 0.1.0
+        deprecatedAt: null
+        removedAt: null
+      x-version-governance:
+        schemaEvolutionStrategy: Avro schema evolution (BACKWARD_TRANSITIVE)
+        registryCompatibilityMode: BACKWARD_TRANSITIVE
+        owner: iam-org-membership
+      payload:
+        allOf:
+          - $ref: '#/components/schemas/CloudEventEnvelope'
+          - type: object
+            required:
+              - user_id
+              - actor_id
+              - department_id
+            properties:
+              user_id:
+                type: string
+                format: uuid
+              actor_id:
+                type: string
+                format: uuid
+              department_id:
+                type: string
+                format: uuid
+
+    DepartmentMembershipRevoked:
+      name: DepartmentMembershipRevoked
+      title: Department Membership Revoked
+      contentType: application/vnd.apache.avro+glue
+      x-glue-registry: iam-membership-events
+      x-notification-type-code: membership.dept_access_revoked
+      x-recipient-strategy: payload.user_id
+      x-channels:
+        - inbox
+        - email
+      x-lifecycle:
+        status: active
+        since: 0.1.0
+        deprecatedAt: null
+        removedAt: null
+      x-version-governance:
+        schemaEvolutionStrategy: Avro schema evolution (BACKWARD_TRANSITIVE)
+        registryCompatibilityMode: BACKWARD_TRANSITIVE
+        owner: iam-org-membership
+      payload:
+        allOf:
+          - $ref: '#/components/schemas/CloudEventEnvelope'
+          - type: object
+            required:
+              - user_id
+              - actor_id
+              - department_id
+            properties:
+              user_id:
+                type: string
+                format: uuid
+              actor_id:
+                type: string
+                format: uuid
+              department_id:
+                type: string
+                format: uuid
+
+    DepartmentMembershipLevelChanged:
+      name: DepartmentMembershipLevelChanged
+      title: Department Membership Level Changed
+      contentType: application/vnd.apache.avro+glue
+      x-glue-registry: iam-membership-events
+      x-notification-type-code: membership.dept_role_changed
+      x-recipient-strategy: payload.user_id
+      x-channels:
+        - inbox
+        - email
+      x-lifecycle:
+        status: active
+        since: 0.1.0
+        deprecatedAt: null
+        removedAt: null
+      x-version-governance:
+        schemaEvolutionStrategy: Avro schema evolution (BACKWARD_TRANSITIVE)
+        registryCompatibilityMode: BACKWARD_TRANSITIVE
+        owner: iam-org-membership
+      payload:
+        allOf:
+          - $ref: '#/components/schemas/CloudEventEnvelope'
+          - type: object
+            required:
+              - user_id
+              - actor_id
+              - department_id
+            properties:
+              user_id:
+                type: string
+                format: uuid
+              actor_id:
+                type: string
+                format: uuid
+              department_id:
+                type: string
+                format: uuid
+              previous_level:
+                type: string
+              new_level:
+                type: string
+
+    TenantRoleGranted:
+      name: TenantRoleGranted
+      title: Tenant Role Granted
+      contentType: application/vnd.apache.avro+glue
+      x-glue-registry: iam-membership-events
+      x-notification-type-code: membership.tenant_role_granted
+      x-recipient-strategy: payload.user_id
+      x-channels:
+        - inbox
+        - email
+      x-lifecycle:
+        status: active
+        since: 0.1.0
+        deprecatedAt: null
+        removedAt: null
+      x-version-governance:
+        schemaEvolutionStrategy: Avro schema evolution (BACKWARD_TRANSITIVE)
+        registryCompatibilityMode: BACKWARD_TRANSITIVE
+        owner: iam-org-membership
+      payload:
+        allOf:
+          - $ref: '#/components/schemas/CloudEventEnvelope'
+          - type: object
+            required:
+              - user_id
+              - actor_id
+              - role
+            properties:
+              user_id:
+                type: string
+                format: uuid
+              actor_id:
+                type: string
+                format: uuid
+              role:
+                type: string
+
+    TenantRoleRevoked:
+      name: TenantRoleRevoked
+      title: Tenant Role Revoked
+      contentType: application/vnd.apache.avro+glue
+      x-glue-registry: iam-membership-events
+      x-notification-type-code: membership.tenant_role_revoked
+      x-recipient-strategy: payload.user_id
+      x-channels:
+        - inbox
+        - email
+      x-lifecycle:
+        status: active
+        since: 0.1.0
+        deprecatedAt: null
+        removedAt: null
+      x-version-governance:
+        schemaEvolutionStrategy: Avro schema evolution (BACKWARD_TRANSITIVE)
+        registryCompatibilityMode: BACKWARD_TRANSITIVE
+        owner: iam-org-membership
+      payload:
+        allOf:
+          - $ref: '#/components/schemas/CloudEventEnvelope'
+          - type: object
+            required:
+              - user_id
+              - actor_id
+              - role
+            properties:
+              user_id:
+                type: string
+                format: uuid
+              actor_id:
+                type: string
+                format: uuid
+              role:
+                type: string
+
+    MembershipRevoked:
+      name: MembershipRevoked
+      title: Membership Revoked (cascade-hold trigger)
+      summary: >
+        User removed from the tenant.  This event triggers cascade-hold: the
+        consumer sets `notif:cascade:<tenant_id>:<user_id>` in Valkey with
+        `CASCADE_HOLD_TTL` before calling RouterService.ProcessEvent.
+        Subsequent events for this user within the hold window have their
+        channel delivery rows written as `status=held` with no outbox entries
+        (HOLD-1/HOLD-2).  USER-GATE-1 exception: the removed user always
+        receives their own removal notification.
+      contentType: application/vnd.apache.avro+glue
+      x-glue-registry: iam-membership-events
+      x-notification-type-code: membership.access.removed_from_tenant
+      x-recipient-strategy: payload.user_id
+      x-channels:
+        - inbox
+        - email
+      x-special: cascade-hold-trigger
+      x-lifecycle:
+        status: active
+        since: 0.1.0
+        deprecatedAt: null
+        removedAt: null
+      x-version-governance:
+        schemaEvolutionStrategy: Avro schema evolution (BACKWARD_TRANSITIVE)
+        registryCompatibilityMode: BACKWARD_TRANSITIVE
+        owner: iam-org-membership
+      payload:
+        allOf:
+          - $ref: '#/components/schemas/CloudEventEnvelope'
+          - type: object
+            required:
+              - user_id
+              - actor_id
+            properties:
+              user_id:
+                type: string
+                format: uuid
+              actor_id:
+                type: string
+                format: uuid
+
+    UserProvisioned:
+      name: UserProvisioned
+      title: User Provisioned (welcome notification)
+      contentType: application/vnd.apache.avro+glue
+      x-glue-registry: iam-membership-events
+      x-notification-type-code: membership.welcome_user
+      x-recipient-strategy: payload.user_id
+      x-channels:
+        - inbox
+        - email
+      x-lifecycle:
+        status: active
+        since: 0.1.0
+        deprecatedAt: null
+        removedAt: null
+      x-version-governance:
+        schemaEvolutionStrategy: Avro schema evolution (BACKWARD_TRANSITIVE)
+        registryCompatibilityMode: BACKWARD_TRANSITIVE
+        owner: iam-org-membership
+      payload:
+        allOf:
+          - $ref: '#/components/schemas/CloudEventEnvelope'
+          - type: object
+            required:
+              - user_id
+              - actor_id
+            properties:
+              user_id:
+                type: string
+                format: uuid
+              actor_id:
+                type: string
+                format: uuid
+
+    # ── Consumed messages — Tenant ────────────────────────────────────────
+
+    TenantCreated:
+      name: TenantCreated
+      title: Tenant Created (cache warm-up only)
+      summary: >
+        Consumed from `tenant-notification-q` for Valkey cache warm-up only.
+        Calls IAM I-17 to prime `notif:tenant:<id>`.  No notification rows
+        are written.
+      contentType: application/vnd.apache.avro+glue
+      x-glue-registry: iam-tenant-events
+      x-notification-type-code: null
+      x-special: cache-warm-only
+      x-lifecycle:
+        status: active
+        since: 0.1.0
+        deprecatedAt: null
+        removedAt: null
+      x-version-governance:
+        schemaEvolutionStrategy: Avro schema evolution (BACKWARD_TRANSITIVE)
+        registryCompatibilityMode: BACKWARD_TRANSITIVE
+        owner: iam-tenant
+      payload:
+        allOf:
+          - $ref: '#/components/schemas/CloudEventEnvelope'
+
+    TrialStarted:
+      name: TrialStarted
+      title: Trial Started
+      contentType: application/vnd.apache.avro+glue
+      x-glue-registry: iam-tenant-events
+      x-notification-type-code: tenant.trial_started
+      x-recipient-strategy: tenant-owner-role
+      x-channels:
+        - inbox
+        - email
+      x-lifecycle:
+        status: active
+        since: 0.1.0
+        deprecatedAt: null
+        removedAt: null
+      x-version-governance:
+        schemaEvolutionStrategy: Avro schema evolution (BACKWARD_TRANSITIVE)
+        registryCompatibilityMode: BACKWARD_TRANSITIVE
+        owner: iam-tenant
+      payload:
+        allOf:
+          - $ref: '#/components/schemas/CloudEventEnvelope'
+          - type: object
+            properties:
+              trial_ends_at:
+                type: string
+                format: date-time
+
+    TenantSuspended:
+      name: TenantSuspended
+      title: Tenant Suspended
+      summary: Tenant account suspended (TENANT-GATE-1 exempt).
+      contentType: application/vnd.apache.avro+glue
+      x-glue-registry: iam-tenant-events
+      x-notification-type-code: tenant.suspended
+      x-recipient-strategy: billing-contact + tenant_admin-role
+      x-channels:
+        - inbox
+        - email
+      x-tenant-gate-exempt: true
+      x-lifecycle:
+        status: active
+        since: 0.1.0
+        deprecatedAt: null
+        removedAt: null
+      x-version-governance:
+        schemaEvolutionStrategy: Avro schema evolution (BACKWARD_TRANSITIVE)
+        registryCompatibilityMode: BACKWARD_TRANSITIVE
+        owner: iam-tenant
+      payload:
+        allOf:
+          - $ref: '#/components/schemas/CloudEventEnvelope'
+          - type: object
+            properties:
+              reason:
+                type: string
+
+    TenantReactivated:
+      name: TenantReactivated
+      title: Tenant Reactivated
+      summary: Tenant account reactivated after suspension (TENANT-GATE-1 exempt).
+      contentType: application/vnd.apache.avro+glue
+      x-glue-registry: iam-tenant-events
+      x-notification-type-code: tenant.reactivated
+      x-recipient-strategy: billing-contact + tenant_admin-role
+      x-channels:
+        - inbox
+        - email
+      x-tenant-gate-exempt: true
+      x-lifecycle:
+        status: active
+        since: 0.1.0
+        deprecatedAt: null
+        removedAt: null
+      x-version-governance:
+        schemaEvolutionStrategy: Avro schema evolution (BACKWARD_TRANSITIVE)
+        registryCompatibilityMode: BACKWARD_TRANSITIVE
+        owner: iam-tenant
+      payload:
+        allOf:
+          - $ref: '#/components/schemas/CloudEventEnvelope'
+
+    # ── Consumed messages — User ──────────────────────────────────────────
+
+    UserUpdated:
+      name: UserUpdated
+      title: User Updated
+      summary: >
+        User profile updated.  When `email_changed=true`, produces a
+        `user.email_changed` notification AND invalidates
+        `notif:contact:<user_id>` and `notif:prefs:<user_id>` in Valkey
+        post-commit.  When `email_changed=false`, performs cache eviction
+        only (no notification row written).
+      contentType: application/vnd.apache.avro+glue
+      x-glue-registry: iam-user-events
+      x-notification-type-code: user.email_changed
+      x-notification-condition: email_changed == true
+      x-recipient-strategy: payload.user_id
+      x-channels:
+        - inbox
+        - email
+      x-post-commit: evict notif:contact:<user_id>, notif:prefs:<user_id>
+      x-lifecycle:
+        status: active
+        since: 0.1.0
+        deprecatedAt: null
+        removedAt: null
+      x-version-governance:
+        schemaEvolutionStrategy: Avro schema evolution (BACKWARD_TRANSITIVE)
+        registryCompatibilityMode: BACKWARD_TRANSITIVE
+        owner: iam-user
+      payload:
+        allOf:
+          - $ref: '#/components/schemas/CloudEventEnvelope'
+          - type: object
+            required:
+              - user_id
+              - email_changed
+            properties:
+              user_id:
+                type: string
+                format: uuid
+              email_changed:
+                type: boolean
+
+    # ── Consumed messages — Delegation ────────────────────────────────────
+
+    DelegationStarted:
+      name: DelegationStarted
+      title: Delegation Started
+      contentType: application/vnd.apache.avro+glue
+      x-glue-registry: iam-delegation-events
+      x-notification-type-code: delegation.started
+      x-recipient-strategy: payload.delegatee_user_id
+      x-channels:
+        - inbox
+        - email
+      x-lifecycle:
+        status: active
+        since: 0.1.0
+        deprecatedAt: null
+        removedAt: null
+      x-version-governance:
+        schemaEvolutionStrategy: Avro schema evolution (BACKWARD_TRANSITIVE)
+        registryCompatibilityMode: BACKWARD_TRANSITIVE
+        owner: iam-delegation
+      payload:
+        allOf:
+          - $ref: '#/components/schemas/CloudEventEnvelope'
+          - type: object
+            required:
+              - delegator_user_id
+              - delegatee_user_id
+            properties:
+              delegator_user_id:
+                type: string
+                format: uuid
+              delegatee_user_id:
+                type: string
+                format: uuid
+              delegation_id:
+                type: string
+                format: uuid
+              expires_at:
+                type: string
+                format: date-time
+
+    DelegationEnded:
+      name: DelegationEnded
+      title: Delegation Ended
+      contentType: application/vnd.apache.avro+glue
+      x-glue-registry: iam-delegation-events
+      x-notification-type-code: delegation.ended
+      x-recipient-strategy: payload.delegatee_user_id
+      x-channels:
+        - inbox
+        - email
+      x-lifecycle:
+        status: active
+        since: 0.1.0
+        deprecatedAt: null
+        removedAt: null
+      x-version-governance:
+        schemaEvolutionStrategy: Avro schema evolution (BACKWARD_TRANSITIVE)
+        registryCompatibilityMode: BACKWARD_TRANSITIVE
+        owner: iam-delegation
+      payload:
+        allOf:
+          - $ref: '#/components/schemas/CloudEventEnvelope'
+          - type: object
+            required:
+              - delegator_user_id
+              - delegatee_user_id
+            properties:
+              delegator_user_id:
+                type: string
+                format: uuid
+              delegatee_user_id:
+                type: string
+                format: uuid
+              delegation_id:
+                type: string
+                format: uuid
+
+    DelegationReviewRequested:
+      name: DelegationReviewRequested
+      title: Delegation Review Requested
+      contentType: application/vnd.apache.avro+glue
+      x-glue-registry: iam-delegation-events
+      x-notification-type-code: delegation.review_requested
+      x-recipient-strategy: payload.delegator_user_id
+      x-channels:
+        - inbox
+        - email
+        - push
+      x-lifecycle:
+        status: active
+        since: 0.1.0
+        deprecatedAt: null
+        removedAt: null
+      x-version-governance:
+        schemaEvolutionStrategy: Avro schema evolution (BACKWARD_TRANSITIVE)
+        registryCompatibilityMode: BACKWARD_TRANSITIVE
+        owner: iam-delegation
+      payload:
+        allOf:
+          - $ref: '#/components/schemas/CloudEventEnvelope'
+          - type: object
+            required:
+              - delegator_user_id
+              - delegatee_user_id
+            properties:
+              delegator_user_id:
+                type: string
+                format: uuid
+              delegatee_user_id:
+                type: string
+                format: uuid
+              delegation_id:
+                type: string
+                format: uuid
+
+    DelegationEscalationRequested:
+      name: DelegationEscalationRequested
+      title: Delegation Escalation Requested
+      summary: >
+        Pre-resolved `recipient_ids` list provided by the Delegation Service.
+        The router does not perform a roster lookup for this event type.
+      contentType: application/vnd.apache.avro+glue
+      x-glue-registry: iam-delegation-events
+      x-notification-type-code: delegation.escalation_requested
+      x-recipient-strategy: payload.recipient_ids
+      x-channels:
+        - inbox
+        - email
+        - push
+      x-lifecycle:
+        status: active
+        since: 0.1.0
+        deprecatedAt: null
+        removedAt: null
+      x-version-governance:
+        schemaEvolutionStrategy: Avro schema evolution (BACKWARD_TRANSITIVE)
+        registryCompatibilityMode: BACKWARD_TRANSITIVE
+        owner: iam-delegation
+      payload:
+        allOf:
+          - $ref: '#/components/schemas/CloudEventEnvelope'
+          - type: object
+            required:
+              - delegation_id
+              - recipient_ids
+            properties:
+              delegation_id:
+                type: string
+                format: uuid
+              recipient_ids:
+                type: array
+                items:
+                  type: string
+                  format: uuid
+                minItems: 1
+
+    # ── Consumed messages — Workflow ──────────────────────────────────────
+
+    WorkflowTaskCreated:
+      name: WorkflowTaskCreated
+      title: Workflow Task Created
+      summary: New task assigned; collapse key `task:<task_id>`.
+      contentType: application/vnd.apache.avro+glue
+      x-glue-registry: wf-workflow-events
+      x-notification-type-code: work.task_assigned
+      x-recipient-strategy: payload.assignee_user_id
+      x-channels:
+        - inbox
+        - email
+        - push
+      x-collapse-key: "task:<payload.task_id>"
+      x-lifecycle:
+        status: active
+        since: 0.1.0
+        deprecatedAt: null
+        removedAt: null
+      x-version-governance:
+        schemaEvolutionStrategy: Avro schema evolution (BACKWARD_TRANSITIVE)
+        registryCompatibilityMode: BACKWARD_TRANSITIVE
+        owner: wf-workflow
+      payload:
+        allOf:
+          - $ref: '#/components/schemas/CloudEventEnvelope'
+          - type: object
+            required:
+              - task_id
+              - assignee_user_id
+            properties:
+              task_id:
+                type: string
+                format: uuid
+              assignee_user_id:
+                type: string
+                format: uuid
+              workflow_instance_id:
+                type: string
+                format: uuid
+
+    WorkflowTaskReassigned:
+      name: WorkflowTaskReassigned
+      title: Workflow Task Reassigned
+      contentType: application/vnd.apache.avro+glue
+      x-glue-registry: wf-workflow-events
+      x-notification-type-code: work.task_reassigned
+      x-recipient-strategy: payload.new_assignee_user_id
+      x-channels:
+        - inbox
+        - email
+        - push
+      x-lifecycle:
+        status: active
+        since: 0.1.0
+        deprecatedAt: null
+        removedAt: null
+      x-version-governance:
+        schemaEvolutionStrategy: Avro schema evolution (BACKWARD_TRANSITIVE)
+        registryCompatibilityMode: BACKWARD_TRANSITIVE
+        owner: wf-workflow
+      payload:
+        allOf:
+          - $ref: '#/components/schemas/CloudEventEnvelope'
+          - type: object
+            required:
+              - task_id
+              - new_assignee_user_id
+              - previous_assignee_user_id
+            properties:
+              task_id:
+                type: string
+                format: uuid
+              new_assignee_user_id:
+                type: string
+                format: uuid
+              previous_assignee_user_id:
+                type: string
+                format: uuid
+
+    WorkflowTaskSlaWarning:
+      name: WorkflowTaskSlaWarning
+      title: Workflow Task SLA Warning
+      summary: Task approaching its SLA deadline; collapse key `sla_warn:<task_id>`.
+      contentType: application/vnd.apache.avro+glue
+      x-glue-registry: wf-workflow-events
+      x-notification-type-code: work.task_sla_warning
+      x-recipient-strategy: payload.assignee_user_id
+      x-channels:
+        - inbox
+        - email
+        - push
+      x-collapse-key: "sla_warn:<payload.task_id>"
+      x-lifecycle:
+        status: active
+        since: 0.1.0
+        deprecatedAt: null
+        removedAt: null
+      x-version-governance:
+        schemaEvolutionStrategy: Avro schema evolution (BACKWARD_TRANSITIVE)
+        registryCompatibilityMode: BACKWARD_TRANSITIVE
+        owner: wf-workflow
+      payload:
+        allOf:
+          - $ref: '#/components/schemas/CloudEventEnvelope'
+          - type: object
+            required:
+              - task_id
+              - assignee_user_id
+              - sla_deadline_at
+            properties:
+              task_id:
+                type: string
+                format: uuid
+              assignee_user_id:
+                type: string
+                format: uuid
+              sla_deadline_at:
+                type: string
+                format: date-time
+
+    WorkflowTaskSlaBreached:
+      name: WorkflowTaskSlaBreached
+      title: Workflow Task SLA Breached
+      summary: Task has breached its SLA deadline; collapse key `sla_breach:<task_id>`.
+      contentType: application/vnd.apache.avro+glue
+      x-glue-registry: wf-workflow-events
+      x-notification-type-code: work.task_sla_breached
+      x-recipient-strategy: payload.assignee_user_id
+      x-channels:
+        - inbox
+        - email
+        - push
+      x-collapse-key: "sla_breach:<payload.task_id>"
+      x-lifecycle:
+        status: active
+        since: 0.1.0
+        deprecatedAt: null
+        removedAt: null
+      x-version-governance:
+        schemaEvolutionStrategy: Avro schema evolution (BACKWARD_TRANSITIVE)
+        registryCompatibilityMode: BACKWARD_TRANSITIVE
+        owner: wf-workflow
+      payload:
+        allOf:
+          - $ref: '#/components/schemas/CloudEventEnvelope'
+          - type: object
+            required:
+              - task_id
+              - assignee_user_id
+            properties:
+              task_id:
+                type: string
+                format: uuid
+              assignee_user_id:
+                type: string
+                format: uuid
+
+    WorkflowInstanceFinished:
+      name: WorkflowInstanceFinished
+      title: Workflow Instance Finished
+      summary: Workflow completed; collapse key `wf_done:<instance_id>`.
+      contentType: application/vnd.apache.avro+glue
+      x-glue-registry: wf-workflow-events
+      x-notification-type-code: work.workflow_completed
+      x-recipient-strategy: payload.owner_user_id
+      x-channels:
+        - inbox
+      x-collapse-key: "wf_done:<payload.instance_id>"
+      x-lifecycle:
+        status: active
+        since: 0.1.0
+        deprecatedAt: null
+        removedAt: null
+      x-version-governance:
+        schemaEvolutionStrategy: Avro schema evolution (BACKWARD_TRANSITIVE)
+        registryCompatibilityMode: BACKWARD_TRANSITIVE
+        owner: wf-workflow
+      payload:
+        allOf:
+          - $ref: '#/components/schemas/CloudEventEnvelope'
+          - type: object
+            required:
+              - instance_id
+              - owner_user_id
+            properties:
+              instance_id:
+                type: string
+                format: uuid
+              owner_user_id:
+                type: string
+                format: uuid
+
+    # ── Consumed messages — Tender (18 types) ─────────────────────────────
+
+    TenderReceived:
+      name: TenderReceived
+      title: Tender Received
+      contentType: application/vnd.apache.avro+glue
+      x-glue-registry: tender-events
+      x-notification-type-code: tender.received
+      x-recipient-strategy: tender_admin-role-roster (IAM I-21)
+      x-channels: [inbox, email, push]
+      x-lifecycle: {status: active, since: 0.1.0, deprecatedAt: null, removedAt: null}
+      x-version-governance: {schemaEvolutionStrategy: "Avro schema evolution (BACKWARD_TRANSITIVE)", registryCompatibilityMode: BACKWARD_TRANSITIVE, owner: tender-service}
+      payload:
+        allOf:
+          - $ref: '#/components/schemas/CloudEventEnvelope'
+          - type: object
+            required: [tender_id]
+            properties:
+              tender_id: {type: string, format: uuid}
+
+    TenderWon:
+      name: TenderWon
+      title: Tender Won
+      contentType: application/vnd.apache.avro+glue
+      x-glue-registry: tender-events
+      x-notification-type-code: tender.won
+      x-recipient-strategy: tender-team-roster from payload.recipient_ids
+      x-channels: [inbox, email, push]
+      x-lifecycle: {status: active, since: 0.1.0, deprecatedAt: null, removedAt: null}
+      x-version-governance: {schemaEvolutionStrategy: "Avro schema evolution (BACKWARD_TRANSITIVE)", registryCompatibilityMode: BACKWARD_TRANSITIVE, owner: tender-service}
+      payload:
+        allOf:
+          - $ref: '#/components/schemas/CloudEventEnvelope'
+          - type: object
+            required: [tender_id, recipient_ids]
+            properties:
+              tender_id: {type: string, format: uuid}
+              recipient_ids: {type: array, items: {type: string, format: uuid}}
+
+    TenderLost:
+      name: TenderLost
+      title: Tender Lost
+      contentType: application/vnd.apache.avro+glue
+      x-glue-registry: tender-events
+      x-notification-type-code: tender.lost
+      x-recipient-strategy: tender-team-roster
+      x-channels: [inbox, email, push]
+      x-lifecycle: {status: active, since: 0.1.0, deprecatedAt: null, removedAt: null}
+      x-version-governance: {schemaEvolutionStrategy: "Avro schema evolution (BACKWARD_TRANSITIVE)", registryCompatibilityMode: BACKWARD_TRANSITIVE, owner: tender-service}
+      payload:
+        allOf:
+          - $ref: '#/components/schemas/CloudEventEnvelope'
+          - type: object
+            required: [tender_id]
+            properties:
+              tender_id: {type: string, format: uuid}
+              recipient_ids: {type: array, items: {type: string, format: uuid}}
+
+    TenderDeadlineApproaching:
+      name: TenderDeadlineApproaching
+      title: Tender Deadline Approaching
+      summary: Collapse key `deadline:<tender_id>`.
+      contentType: application/vnd.apache.avro+glue
+      x-glue-registry: tender-events
+      x-notification-type-code: tender.deadline_approaching
+      x-recipient-strategy: tender-team-roster
+      x-channels: [inbox, email, push]
+      x-collapse-key: "deadline:<payload.tender_id>"
+      x-lifecycle: {status: active, since: 0.1.0, deprecatedAt: null, removedAt: null}
+      x-version-governance: {schemaEvolutionStrategy: "Avro schema evolution (BACKWARD_TRANSITIVE)", registryCompatibilityMode: BACKWARD_TRANSITIVE, owner: tender-service}
+      payload:
+        allOf:
+          - $ref: '#/components/schemas/CloudEventEnvelope'
+          - type: object
+            required: [tender_id, deadline_at]
+            properties:
+              tender_id: {type: string, format: uuid}
+              deadline_at: {type: string, format: date-time}
+              recipient_ids: {type: array, items: {type: string, format: uuid}}
+
+    TenderDeadlineMoved:
+      name: TenderDeadlineMoved
+      title: Tender Deadline Moved
+      contentType: application/vnd.apache.avro+glue
+      x-glue-registry: tender-events
+      x-notification-type-code: tender.deadline_moved
+      x-recipient-strategy: tender-team-roster
+      x-channels: [inbox, email, push]
+      x-lifecycle: {status: active, since: 0.1.0, deprecatedAt: null, removedAt: null}
+      x-version-governance: {schemaEvolutionStrategy: "Avro schema evolution (BACKWARD_TRANSITIVE)", registryCompatibilityMode: BACKWARD_TRANSITIVE, owner: tender-service}
+      payload:
+        allOf:
+          - $ref: '#/components/schemas/CloudEventEnvelope'
+          - type: object
+            required: [tender_id]
+            properties:
+              tender_id: {type: string, format: uuid}
+              new_deadline_at: {type: string, format: date-time}
+              recipient_ids: {type: array, items: {type: string, format: uuid}}
+
+    TenderAddendumReceived:
+      name: TenderAddendumReceived
+      title: Tender Addendum Received
+      contentType: application/vnd.apache.avro+glue
+      x-glue-registry: tender-events
+      x-notification-type-code: tender.addendum_received
+      x-recipient-strategy: tender-team-roster
+      x-channels: [inbox, email, push]
+      x-lifecycle: {status: active, since: 0.1.0, deprecatedAt: null, removedAt: null}
+      x-version-governance: {schemaEvolutionStrategy: "Avro schema evolution (BACKWARD_TRANSITIVE)", registryCompatibilityMode: BACKWARD_TRANSITIVE, owner: tender-service}
+      payload:
+        allOf:
+          - $ref: '#/components/schemas/CloudEventEnvelope'
+          - type: object
+            required: [tender_id]
+            properties:
+              tender_id: {type: string, format: uuid}
+              recipient_ids: {type: array, items: {type: string, format: uuid}}
+
+    TenderAccessGranted:
+      name: TenderAccessGranted
+      title: Tender Access Granted
+      contentType: application/vnd.apache.avro+glue
+      x-glue-registry: tender-events
+      x-notification-type-code: tender.access_granted
+      x-recipient-strategy: payload.user_id
+      x-channels: [inbox, email, push]
+      x-lifecycle: {status: active, since: 0.1.0, deprecatedAt: null, removedAt: null}
+      x-version-governance: {schemaEvolutionStrategy: "Avro schema evolution (BACKWARD_TRANSITIVE)", registryCompatibilityMode: BACKWARD_TRANSITIVE, owner: tender-service}
+      payload:
+        allOf:
+          - $ref: '#/components/schemas/CloudEventEnvelope'
+          - type: object
+            required: [tender_id, user_id]
+            properties:
+              tender_id: {type: string, format: uuid}
+              user_id: {type: string, format: uuid}
+
+    TenderDecisionRecorded:
+      name: TenderDecisionRecorded
+      title: Tender Decision Recorded
+      contentType: application/vnd.apache.avro+glue
+      x-glue-registry: tender-events
+      x-notification-type-code: tender.decision_recorded
+      x-recipient-strategy: tender-team-roster
+      x-channels: [inbox, email, push]
+      x-lifecycle: {status: active, since: 0.1.0, deprecatedAt: null, removedAt: null}
+      x-version-governance: {schemaEvolutionStrategy: "Avro schema evolution (BACKWARD_TRANSITIVE)", registryCompatibilityMode: BACKWARD_TRANSITIVE, owner: tender-service}
+      payload:
+        allOf:
+          - $ref: '#/components/schemas/CloudEventEnvelope'
+          - type: object
+            required: [tender_id]
+            properties:
+              tender_id: {type: string, format: uuid}
+              recipient_ids: {type: array, items: {type: string, format: uuid}}
+
+    TenderSubmissionIssued:
+      name: TenderSubmissionIssued
+      title: Tender Submission Issued
+      contentType: application/vnd.apache.avro+glue
+      x-glue-registry: tender-events
+      x-notification-type-code: tender.submission_issued
+      x-recipient-strategy: payload.recipient_ids
+      x-channels: [inbox, email, push]
+      x-lifecycle: {status: active, since: 0.1.0, deprecatedAt: null, removedAt: null}
+      x-version-governance: {schemaEvolutionStrategy: "Avro schema evolution (BACKWARD_TRANSITIVE)", registryCompatibilityMode: BACKWARD_TRANSITIVE, owner: tender-service}
+      payload:
+        allOf:
+          - $ref: '#/components/schemas/CloudEventEnvelope'
+          - type: object
+            required: [tender_id, recipient_ids]
+            properties:
+              tender_id: {type: string, format: uuid}
+              recipient_ids: {type: array, items: {type: string, format: uuid}}
+
+    TenderSubmissionResponseReceived:
+      name: TenderSubmissionResponseReceived
+      title: Tender Submission Response Received
+      contentType: application/vnd.apache.avro+glue
+      x-glue-registry: tender-events
+      x-notification-type-code: tender.submission_response_received
+      x-recipient-strategy: tender-team-roster
+      x-channels: [inbox, email, push]
+      x-lifecycle: {status: active, since: 0.1.0, deprecatedAt: null, removedAt: null}
+      x-version-governance: {schemaEvolutionStrategy: "Avro schema evolution (BACKWARD_TRANSITIVE)", registryCompatibilityMode: BACKWARD_TRANSITIVE, owner: tender-service}
+      payload:
+        allOf:
+          - $ref: '#/components/schemas/CloudEventEnvelope'
+          - type: object
+            required: [tender_id]
+            properties:
+              tender_id: {type: string, format: uuid}
+              recipient_ids: {type: array, items: {type: string, format: uuid}}
+
+    TenderClarificationIssued:
+      name: TenderClarificationIssued
+      title: Tender Clarification Issued
+      contentType: application/vnd.apache.avro+glue
+      x-glue-registry: tender-events
+      x-notification-type-code: tender.clarification_issued
+      x-recipient-strategy: payload.recipient_ids
+      x-channels: [inbox, email, push]
+      x-lifecycle: {status: active, since: 0.1.0, deprecatedAt: null, removedAt: null}
+      x-version-governance: {schemaEvolutionStrategy: "Avro schema evolution (BACKWARD_TRANSITIVE)", registryCompatibilityMode: BACKWARD_TRANSITIVE, owner: tender-service}
+      payload:
+        allOf:
+          - $ref: '#/components/schemas/CloudEventEnvelope'
+          - type: object
+            required: [tender_id, recipient_ids]
+            properties:
+              tender_id: {type: string, format: uuid}
+              recipient_ids: {type: array, items: {type: string, format: uuid}}
+
+    TenderClarificationAnswered:
+      name: TenderClarificationAnswered
+      title: Tender Clarification Answered
+      contentType: application/vnd.apache.avro+glue
+      x-glue-registry: tender-events
+      x-notification-type-code: tender.clarification_answered
+      x-recipient-strategy: tender-team-roster
+      x-channels: [inbox, email, push]
+      x-lifecycle: {status: active, since: 0.1.0, deprecatedAt: null, removedAt: null}
+      x-version-governance: {schemaEvolutionStrategy: "Avro schema evolution (BACKWARD_TRANSITIVE)", registryCompatibilityMode: BACKWARD_TRANSITIVE, owner: tender-service}
+      payload:
+        allOf:
+          - $ref: '#/components/schemas/CloudEventEnvelope'
+          - type: object
+            required: [tender_id]
+            properties:
+              tender_id: {type: string, format: uuid}
+              recipient_ids: {type: array, items: {type: string, format: uuid}}
+
+    TenderRevisionStarted:
+      name: TenderRevisionStarted
+      title: Tender Revision Started
+      contentType: application/vnd.apache.avro+glue
+      x-glue-registry: tender-events
+      x-notification-type-code: tender.revision_started
+      x-recipient-strategy: tender-team-roster
+      x-channels: [inbox, email, push]
+      x-lifecycle: {status: active, since: 0.1.0, deprecatedAt: null, removedAt: null}
+      x-version-governance: {schemaEvolutionStrategy: "Avro schema evolution (BACKWARD_TRANSITIVE)", registryCompatibilityMode: BACKWARD_TRANSITIVE, owner: tender-service}
+      payload:
+        allOf:
+          - $ref: '#/components/schemas/CloudEventEnvelope'
+          - type: object
+            required: [tender_id]
+            properties:
+              tender_id: {type: string, format: uuid}
+              recipient_ids: {type: array, items: {type: string, format: uuid}}
+
+    TenderGrantRequired:
+      name: TenderGrantRequired
+      title: Tender Grant Required
+      contentType: application/vnd.apache.avro+glue
+      x-glue-registry: tender-events
+      x-notification-type-code: tender.grant_required
+      x-recipient-strategy: tender_admin-role-roster (IAM I-21)
+      x-channels: [inbox, email, push]
+      x-lifecycle: {status: active, since: 0.1.0, deprecatedAt: null, removedAt: null}
+      x-version-governance: {schemaEvolutionStrategy: "Avro schema evolution (BACKWARD_TRANSITIVE)", registryCompatibilityMode: BACKWARD_TRANSITIVE, owner: tender-service}
+      payload:
+        allOf:
+          - $ref: '#/components/schemas/CloudEventEnvelope'
+          - type: object
+            required: [tender_id]
+            properties:
+              tender_id: {type: string, format: uuid}
+
+    TenderStageStartFailed:
+      name: TenderStageStartFailed
+      title: Tender Stage Start Failed
+      contentType: application/vnd.apache.avro+glue
+      x-glue-registry: tender-events
+      x-notification-type-code: tender.stage_start_failed
+      x-recipient-strategy: tender_admin-role-roster (IAM I-21)
+      x-channels: [inbox, email, push]
+      x-lifecycle: {status: active, since: 0.1.0, deprecatedAt: null, removedAt: null}
+      x-version-governance: {schemaEvolutionStrategy: "Avro schema evolution (BACKWARD_TRANSITIVE)", registryCompatibilityMode: BACKWARD_TRANSITIVE, owner: tender-service}
+      payload:
+        allOf:
+          - $ref: '#/components/schemas/CloudEventEnvelope'
+          - type: object
+            required: [tender_id]
+            properties:
+              tender_id: {type: string, format: uuid}
+              stage_id: {type: string, format: uuid}
+
+    TenderStageTriggerMet:
+      name: TenderStageTriggerMet
+      title: Tender Stage Trigger Met
+      contentType: application/vnd.apache.avro+glue
+      x-glue-registry: tender-events
+      x-notification-type-code: tender.stage_trigger_met
+      x-recipient-strategy: tender-team-roster
+      x-channels: [inbox, email, push]
+      x-lifecycle: {status: active, since: 0.1.0, deprecatedAt: null, removedAt: null}
+      x-version-governance: {schemaEvolutionStrategy: "Avro schema evolution (BACKWARD_TRANSITIVE)", registryCompatibilityMode: BACKWARD_TRANSITIVE, owner: tender-service}
+      payload:
+        allOf:
+          - $ref: '#/components/schemas/CloudEventEnvelope'
+          - type: object
+            required: [tender_id, stage_id]
+            properties:
+              tender_id: {type: string, format: uuid}
+              stage_id: {type: string, format: uuid}
+              recipient_ids: {type: array, items: {type: string, format: uuid}}
+
+    TenderRecommendationReady:
+      name: TenderRecommendationReady
+      title: Tender Recommendation Ready
+      contentType: application/vnd.apache.avro+glue
+      x-glue-registry: tender-events
+      x-notification-type-code: tender.recommendation_ready
+      x-recipient-strategy: payload.recipient_ids
+      x-channels: [inbox, email, push]
+      x-lifecycle: {status: active, since: 0.1.0, deprecatedAt: null, removedAt: null}
+      x-version-governance: {schemaEvolutionStrategy: "Avro schema evolution (BACKWARD_TRANSITIVE)", registryCompatibilityMode: BACKWARD_TRANSITIVE, owner: tender-service}
+      payload:
+        allOf:
+          - $ref: '#/components/schemas/CloudEventEnvelope'
+          - type: object
+            required: [tender_id, recipient_ids]
+            properties:
+              tender_id: {type: string, format: uuid}
+              recipient_ids: {type: array, items: {type: string, format: uuid}}
+
+    TenderTenantExportReady:
+      name: TenderTenantExportReady
+      title: Tender Tenant Export Ready
+      contentType: application/vnd.apache.avro+glue
+      x-glue-registry: tender-events
+      x-notification-type-code: tender.export_ready
+      x-recipient-strategy: payload.user_id
+      x-channels: [inbox, email, push]
+      x-lifecycle: {status: active, since: 0.1.0, deprecatedAt: null, removedAt: null}
+      x-version-governance: {schemaEvolutionStrategy: "Avro schema evolution (BACKWARD_TRANSITIVE)", registryCompatibilityMode: BACKWARD_TRANSITIVE, owner: tender-service}
+      payload:
+        allOf:
+          - $ref: '#/components/schemas/CloudEventEnvelope'
+          - type: object
+            required: [tender_id, user_id]
+            properties:
+              tender_id: {type: string, format: uuid}
+              user_id: {type: string, format: uuid}
+              export_url:
+                type: string
+                description: Pre-signed S3 URL for the export artefact.
+
+    # ── Consumed messages — Billing ───────────────────────────────────────
+
+    TenantPaymentPastDue:
+      name: TenantPaymentPastDue
+      title: Tenant Payment Past Due
+      summary: TENANT-GATE-1 exempt.
+      contentType: application/vnd.apache.avro+glue
+      x-glue-registry: billing-events
+      x-notification-type-code: billing.payment_past_due
+      x-recipient-strategy: billing-contact + tenant_admin-role
+      x-channels: [inbox, email]
+      x-tenant-gate-exempt: true
+      x-lifecycle: {status: active, since: 0.1.0, deprecatedAt: null, removedAt: null}
+      x-version-governance: {schemaEvolutionStrategy: "Avro schema evolution (BACKWARD_TRANSITIVE)", registryCompatibilityMode: BACKWARD_TRANSITIVE, owner: billing-service}
+      payload:
+        allOf:
+          - $ref: '#/components/schemas/CloudEventEnvelope'
+          - type: object
+            properties:
+              due_date: {type: string, format: date-time}
+              amount_due: {type: number}
+              currency: {type: string}
+
+    TenantSubscriptionCancelled:
+      name: TenantSubscriptionCancelled
+      title: Tenant Subscription Cancelled
+      summary: TENANT-GATE-1 exempt.
+      contentType: application/vnd.apache.avro+glue
+      x-glue-registry: billing-events
+      x-notification-type-code: billing.subscription_cancelled
+      x-recipient-strategy: billing-contact + tenant_admin-role
+      x-channels: [inbox, email]
+      x-tenant-gate-exempt: true
+      x-lifecycle: {status: active, since: 0.1.0, deprecatedAt: null, removedAt: null}
+      x-version-governance: {schemaEvolutionStrategy: "Avro schema evolution (BACKWARD_TRANSITIVE)", registryCompatibilityMode: BACKWARD_TRANSITIVE, owner: billing-service}
+      payload:
+        allOf:
+          - $ref: '#/components/schemas/CloudEventEnvelope'
+          - type: object
+            properties:
+              effective_at: {type: string, format: date-time}
+
+    TenantSubscriptionReactivated:
+      name: TenantSubscriptionReactivated
+      title: Tenant Subscription Reactivated
+      summary: TENANT-GATE-1 exempt.
+      contentType: application/vnd.apache.avro+glue
+      x-glue-registry: billing-events
+      x-notification-type-code: billing.subscription_reactivated
+      x-recipient-strategy: billing-contact + tenant_admin-role
+      x-channels: [inbox, email]
+      x-tenant-gate-exempt: true
+      x-lifecycle: {status: active, since: 0.1.0, deprecatedAt: null, removedAt: null}
+      x-version-governance: {schemaEvolutionStrategy: "Avro schema evolution (BACKWARD_TRANSITIVE)", registryCompatibilityMode: BACKWARD_TRANSITIVE, owner: billing-service}
+      payload:
+        allOf:
+          - $ref: '#/components/schemas/CloudEventEnvelope'
+
+    TenantPlanChanged:
+      name: TenantPlanChanged
+      title: Tenant Plan Changed
+      contentType: application/vnd.apache.avro+glue
+      x-glue-registry: billing-events
+      x-notification-type-code: billing.plan_changed
+      x-recipient-strategy: tenant_admin-role
+      x-channels: [inbox, email]
+      x-lifecycle: {status: active, since: 0.1.0, deprecatedAt: null, removedAt: null}
+      x-version-governance: {schemaEvolutionStrategy: "Avro schema evolution (BACKWARD_TRANSITIVE)", registryCompatibilityMode: BACKWARD_TRANSITIVE, owner: billing-service}
+      payload:
+        allOf:
+          - $ref: '#/components/schemas/CloudEventEnvelope'
+          - type: object
+            properties:
+              previous_plan: {type: string}
+              new_plan: {type: string}
+
+    TenantSeatsChanged:
+      name: TenantSeatsChanged
+      title: Tenant Seats Changed
+      contentType: application/vnd.apache.avro+glue
+      x-glue-registry: billing-events
+      x-notification-type-code: billing.seats_changed
+      x-recipient-strategy: tenant_admin-role
+      x-channels: [inbox, email]
+      x-lifecycle: {status: active, since: 0.1.0, deprecatedAt: null, removedAt: null}
+      x-version-governance: {schemaEvolutionStrategy: "Avro schema evolution (BACKWARD_TRANSITIVE)", registryCompatibilityMode: BACKWARD_TRANSITIVE, owner: billing-service}
+      payload:
+        allOf:
+          - $ref: '#/components/schemas/CloudEventEnvelope'
+          - type: object
+            properties:
+              previous_seat_count: {type: integer}
+              new_seat_count: {type: integer}
+
+    TenantQuotaWarning:
+      name: TenantQuotaWarning
+      title: Tenant Quota Warning
+      summary: Collapse key `quota_warn:<tenant_id>`.
+      contentType: application/vnd.apache.avro+glue
+      x-glue-registry: billing-events
+      x-notification-type-code: billing.quota_warning
+      x-recipient-strategy: tenant_admin-role
+      x-channels: [inbox, email]
+      x-collapse-key: "quota_warn:<payload.tenant_id>"
+      x-lifecycle: {status: active, since: 0.1.0, deprecatedAt: null, removedAt: null}
+      x-version-governance: {schemaEvolutionStrategy: "Avro schema evolution (BACKWARD_TRANSITIVE)", registryCompatibilityMode: BACKWARD_TRANSITIVE, owner: billing-service}
+      payload:
+        allOf:
+          - $ref: '#/components/schemas/CloudEventEnvelope'
+          - type: object
+            properties:
+              quota_name: {type: string}
+              usage_pct: {type: number, minimum: 0, maximum: 100}
+
+    TenantQuotaExceeded:
+      name: TenantQuotaExceeded
+      title: Tenant Quota Exceeded
+      contentType: application/vnd.apache.avro+glue
+      x-glue-registry: billing-events
+      x-notification-type-code: billing.quota_exceeded
+      x-recipient-strategy: tenant_admin-role + billing-contact
+      x-channels: [inbox, email]
+      x-lifecycle: {status: active, since: 0.1.0, deprecatedAt: null, removedAt: null}
+      x-version-governance: {schemaEvolutionStrategy: "Avro schema evolution (BACKWARD_TRANSITIVE)", registryCompatibilityMode: BACKWARD_TRANSITIVE, owner: billing-service}
+      payload:
+        allOf:
+          - $ref: '#/components/schemas/CloudEventEnvelope'
+          - type: object
+            properties:
+              quota_name: {type: string}
+              limit: {type: integer}
+              current_usage: {type: integer}
+
+    TenantQuotaRestored:
+      name: TenantQuotaRestored
+      title: Tenant Quota Restored
+      contentType: application/vnd.apache.avro+glue
+      x-glue-registry: billing-events
+      x-notification-type-code: billing.quota_restored
+      x-recipient-strategy: tenant_admin-role
+      x-channels: [inbox, email]
+      x-lifecycle: {status: active, since: 0.1.0, deprecatedAt: null, removedAt: null}
+      x-version-governance: {schemaEvolutionStrategy: "Avro schema evolution (BACKWARD_TRANSITIVE)", registryCompatibilityMode: BACKWARD_TRANSITIVE, owner: billing-service}
+      payload:
+        allOf:
+          - $ref: '#/components/schemas/CloudEventEnvelope'
+          - type: object
+            properties:
+              quota_name: {type: string}
+
+    # ── Consumed messages — LLM ───────────────────────────────────────────
+
+    OutlineReady:
+      name: OutlineReady
+      title: Outline Ready (LLM Generation)
+      contentType: application/vnd.apache.avro+glue
+      x-glue-registry: llm-generation-events
+      x-notification-type-code: llm.outline_ready
+      x-recipient-strategy: payload.user_id
+      x-channels: [inbox, push]
+      x-lifecycle: {status: active, since: 0.1.0, deprecatedAt: null, removedAt: null}
+      x-version-governance: {schemaEvolutionStrategy: "Avro schema evolution (BACKWARD_TRANSITIVE)", registryCompatibilityMode: BACKWARD_TRANSITIVE, owner: llm-service}
+      payload:
+        allOf:
+          - $ref: '#/components/schemas/CloudEventEnvelope'
+          - type: object
+            required: [user_id, generation_id]
+            properties:
+              user_id: {type: string, format: uuid}
+              generation_id: {type: string, format: uuid}
+
+    GenerationCompleted:
+      name: GenerationCompleted
+      title: Generation Completed (LLM)
+      contentType: application/vnd.apache.avro+glue
+      x-glue-registry: llm-generation-events
+      x-notification-type-code: llm.generation_completed
+      x-recipient-strategy: payload.user_id
+      x-channels: [inbox, push]
+      x-lifecycle: {status: active, since: 0.1.0, deprecatedAt: null, removedAt: null}
+      x-version-governance: {schemaEvolutionStrategy: "Avro schema evolution (BACKWARD_TRANSITIVE)", registryCompatibilityMode: BACKWARD_TRANSITIVE, owner: llm-service}
+      payload:
+        allOf:
+          - $ref: '#/components/schemas/CloudEventEnvelope'
+          - type: object
+            required: [user_id, generation_id]
+            properties:
+              user_id: {type: string, format: uuid}
+              generation_id: {type: string, format: uuid}
+              artefact_id: {type: string, format: uuid}
+
+    GenerationFailed:
+      name: GenerationFailed
+      title: Generation Failed (LLM)
+      contentType: application/vnd.apache.avro+glue
+      x-glue-registry: llm-generation-events
+      x-notification-type-code: llm.generation_failed
+      x-recipient-strategy: payload.user_id
+      x-channels: [inbox, email, push]
+      x-lifecycle: {status: active, since: 0.1.0, deprecatedAt: null, removedAt: null}
+      x-version-governance: {schemaEvolutionStrategy: "Avro schema evolution (BACKWARD_TRANSITIVE)", registryCompatibilityMode: BACKWARD_TRANSITIVE, owner: llm-service}
+      payload:
+        allOf:
+          - $ref: '#/components/schemas/CloudEventEnvelope'
+          - type: object
+            required: [user_id, generation_id]
+            properties:
+              user_id: {type: string, format: uuid}
+              generation_id: {type: string, format: uuid}
+              error_code: {type: string}
+
+    GenerationSuspended:
+      name: GenerationSuspended
+      title: Generation Suspended (LLM)
+      contentType: application/vnd.apache.avro+glue
+      x-glue-registry: llm-generation-events
+      x-notification-type-code: llm.generation_suspended
+      x-recipient-strategy: payload.user_id
+      x-channels: [inbox, email]
+      x-lifecycle: {status: active, since: 0.1.0, deprecatedAt: null, removedAt: null}
+      x-version-governance: {schemaEvolutionStrategy: "Avro schema evolution (BACKWARD_TRANSITIVE)", registryCompatibilityMode: BACKWARD_TRANSITIVE, owner: llm-service}
+      payload:
+        allOf:
+          - $ref: '#/components/schemas/CloudEventEnvelope'
+          - type: object
+            required: [user_id, generation_id]
+            properties:
+              user_id: {type: string, format: uuid}
+              generation_id: {type: string, format: uuid}
+              reason: {type: string}
+
+    ArtefactRegenerated:
+      name: ArtefactRegenerated
+      title: Artefact Regenerated (LLM)
+      contentType: application/vnd.apache.avro+glue
+      x-glue-registry: llm-generation-events
+      x-notification-type-code: llm.artefact_regenerated
+      x-recipient-strategy: payload.user_id
+      x-channels: [inbox, push]
+      x-lifecycle: {status: active, since: 0.1.0, deprecatedAt: null, removedAt: null}
+      x-version-governance: {schemaEvolutionStrategy: "Avro schema evolution (BACKWARD_TRANSITIVE)", registryCompatibilityMode: BACKWARD_TRANSITIVE, owner: llm-service}
+      payload:
+        allOf:
+          - $ref: '#/components/schemas/CloudEventEnvelope'
+          - type: object
+            required: [user_id, generation_id, artefact_id]
+            properties:
+              user_id: {type: string, format: uuid}
+              generation_id: {type: string, format: uuid}
+              artefact_id: {type: string, format: uuid}
+
+    # ── Consumed messages — Tenant (new events) ───────────────────────────
+
+    TrialExpired:
+      name: TrialExpired
+      title: Trial Expired
+      summary: Tenant trial period has expired without conversion.
+      contentType: application/vnd.apache.avro+glue
+      x-glue-registry: iam-tenant-events
+      x-notification-type-code: tenant.trial_expired
+      x-recipient-strategy: tenant-owner-role
+      x-channels:
+        - inbox
+        - email
+      x-lifecycle:
+        status: active
+        since: 0.1.0
+        deprecatedAt: null
+        removedAt: null
+      x-version-governance:
+        schemaEvolutionStrategy: Avro schema evolution (BACKWARD_TRANSITIVE)
+        registryCompatibilityMode: BACKWARD_TRANSITIVE
+        owner: iam-tenant
+      payload:
+        allOf:
+          - $ref: '#/components/schemas/CloudEventEnvelope'
+          - type: object
+            properties:
+              expired_at:
+                type: string
+                format: date-time
+
+    TenantConverted:
+      name: TenantConverted
+      title: Tenant Converted to Paid
+      summary: Trial tenant has converted to a paid subscription.
+      contentType: application/vnd.apache.avro+glue
+      x-glue-registry: iam-tenant-events
+      x-notification-type-code: tenant.welcome_paid
+      x-recipient-strategy: tenant-owner-role
+      x-channels:
+        - inbox
+        - email
+      x-lifecycle:
+        status: active
+        since: 0.1.0
+        deprecatedAt: null
+        removedAt: null
+      x-version-governance:
+        schemaEvolutionStrategy: Avro schema evolution (BACKWARD_TRANSITIVE)
+        registryCompatibilityMode: BACKWARD_TRANSITIVE
+        owner: iam-tenant
+      payload:
+        allOf:
+          - $ref: '#/components/schemas/CloudEventEnvelope'
+          - type: object
+            properties:
+              plan:
+                type: string
+
+    DirectPaidSignup:
+      name: DirectPaidSignup
+      title: Direct Paid Signup
+      summary: New tenant created directly on a paid plan (no trial).
+      contentType: application/vnd.apache.avro+glue
+      x-glue-registry: iam-tenant-events
+      x-notification-type-code: tenant.welcome_paid
+      x-recipient-strategy: tenant-owner-role
+      x-channels:
+        - inbox
+        - email
+      x-lifecycle:
+        status: active
+        since: 0.1.0
+        deprecatedAt: null
+        removedAt: null
+      x-version-governance:
+        schemaEvolutionStrategy: Avro schema evolution (BACKWARD_TRANSITIVE)
+        registryCompatibilityMode: BACKWARD_TRANSITIVE
+        owner: iam-tenant
+      payload:
+        allOf:
+          - $ref: '#/components/schemas/CloudEventEnvelope'
+          - type: object
+            properties:
+              plan:
+                type: string
+
+    TenantSettingChanged:
+      name: TenantSettingChanged
+      title: Tenant Setting Changed
+      summary: >
+        A tenant-level setting changed (e.g. residency_mode).  Cache eviction
+        only — no notification row written.
+      contentType: application/vnd.apache.avro+glue
+      x-glue-registry: iam-tenant-events
+      x-notification-type-code: null
+      x-special: cache-eviction-only
+      x-lifecycle:
+        status: active
+        since: 0.1.0
+        deprecatedAt: null
+        removedAt: null
+      x-version-governance:
+        schemaEvolutionStrategy: Avro schema evolution (BACKWARD_TRANSITIVE)
+        registryCompatibilityMode: BACKWARD_TRANSITIVE
+        owner: iam-tenant
+      payload:
+        allOf:
+          - $ref: '#/components/schemas/CloudEventEnvelope'
+          - type: object
+            required:
+              - setting
+            properties:
+              setting:
+                type: string
+                description: The name of the changed setting (e.g. residency_mode, logo_key).
+              old_value:
+                type: string
+              new_value:
+                type: string
+
+    # ── Consumed messages — User (new events) ────────────────────────────
+
+    UserDeleted:
+      name: UserDeleted
+      title: User Deleted
+      summary: >
+        User account permanently deleted.  No notification written; delivery
+        rows cancelled and push_devices deactivated.
+      contentType: application/vnd.apache.avro+glue
+      x-glue-registry: iam-user-events
+      x-notification-type-code: null
+      x-special: side-effect-only
+      x-lifecycle:
+        status: active
+        since: 0.1.0
+        deprecatedAt: null
+        removedAt: null
+      x-version-governance:
+        schemaEvolutionStrategy: Avro schema evolution (BACKWARD_TRANSITIVE)
+        registryCompatibilityMode: BACKWARD_TRANSITIVE
+        owner: iam-user
+      payload:
+        allOf:
+          - $ref: '#/components/schemas/CloudEventEnvelope'
+          - type: object
+            required:
+              - user_id
+            properties:
+              user_id:
+                type: string
+                format: uuid
+
+    UserStatusChanged:
+      name: UserStatusChanged
+      title: User Status Changed
+      summary: >
+        User account status changed (e.g. inactive/suspended).  No notification
+        written; pending deliveries cancelled when new status is inactive or
+        suspended.
+      contentType: application/vnd.apache.avro+glue
+      x-glue-registry: iam-user-events
+      x-notification-type-code: null
+      x-special: side-effect-only
+      x-lifecycle:
+        status: active
+        since: 0.1.0
+        deprecatedAt: null
+        removedAt: null
+      x-version-governance:
+        schemaEvolutionStrategy: Avro schema evolution (BACKWARD_TRANSITIVE)
+        registryCompatibilityMode: BACKWARD_TRANSITIVE
+        owner: iam-user
+      payload:
+        allOf:
+          - $ref: '#/components/schemas/CloudEventEnvelope'
+          - type: object
+            required:
+              - user_id
+              - status
+            properties:
+              user_id:
+                type: string
+                format: uuid
+              status:
+                type: string
+                enum: [active, inactive, suspended, deleted]
+
+    # ── Consumed messages — Membership (new events) ──────────────────────
+
+    TenantMembershipsPurged:
+      name: TenantMembershipsPurged
+      title: Tenant Memberships Purged
+      summary: >
+        All memberships for a tenant have been purged (GDPR/offboarding).  No
+        notification written; Slack/Teams integrations uninstalled.
+      contentType: application/vnd.apache.avro+glue
+      x-glue-registry: iam-membership-events
+      x-notification-type-code: null
+      x-special: side-effect-only
+      x-lifecycle:
+        status: active
+        since: 0.1.0
+        deprecatedAt: null
+        removedAt: null
+      x-version-governance:
+        schemaEvolutionStrategy: Avro schema evolution (BACKWARD_TRANSITIVE)
+        registryCompatibilityMode: BACKWARD_TRANSITIVE
+        owner: iam-org-membership
+      payload:
+        allOf:
+          - $ref: '#/components/schemas/CloudEventEnvelope'
+          - type: object
+            required:
+              - actor_id
+            properties:
+              actor_id:
+                type: string
+                format: uuid
+
+    # ── Consumed messages — Workflow (new events) ────────────────────────
+
+    WorkflowTaskDeferred:
+      name: WorkflowTaskDeferred
+      title: Workflow Task Deferred
+      summary: >
+        A workflow task has been deferred.  Sets `notif:dedup:defer` marker
+        (7-day TTL, DEDUP-2).  No notification row written.
+      contentType: application/vnd.apache.avro+glue
+      x-glue-registry: wf-workflow-events
+      x-notification-type-code: null
+      x-special: dedup-marker-only
+      x-dedup-marker: "notif:dedup:defer:<task_id>"
+      x-dedup-marker-ttl: 7d
+      x-lifecycle:
+        status: active
+        since: 0.1.0
+        deprecatedAt: null
+        removedAt: null
+      x-version-governance:
+        schemaEvolutionStrategy: Avro schema evolution (BACKWARD_TRANSITIVE)
+        registryCompatibilityMode: BACKWARD_TRANSITIVE
+        owner: wf-workflow
+      payload:
+        allOf:
+          - $ref: '#/components/schemas/CloudEventEnvelope'
+          - type: object
+            required:
+              - task_id
+              - assignee_user_ids
+            properties:
+              task_id:
+                type: string
+                format: uuid
+              assignee_user_ids:
+                type: array
+                items:
+                  type: string
+                  format: uuid
+              workflow_instance_id:
+                type: string
+                format: uuid
+              department_id:
+                type: string
+                format: uuid

@@ -1,0 +1,185 @@
+# Reusable workflow — quality gate.
+#
+#   workflow hygiene · fmt · tidy · vet · lint (all build tags)
+#   · guards (RLS-6, OUTBOX-1, events-bypass, events-platform, pgcommon,
+#     metric naming, metrics registry) · govulncheck · Dockerfile digest pins
+#   · Helm (lint, kubeconform, promtool, chart contract tests) · MIG-NO-EDIT
+#
+# Called by ci.yml and release.yml. Gates push and release; does not gate
+# trivy or smoke (those need validate-test only).
+name: Validate / Quality
+
+"on":
+  workflow_call:
+    inputs:
+      ref:
+        description: 'Git ref to check out (empty = the caller ref)'
+        type: string
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: 'true'
+  GOPRIVATE: github.com/BCBP-SOLUTIONS-FZC-LLC/*
+  GONOSUMDB: github.com/BCBP-SOLUTIONS-FZC-LLC/*
+
+jobs:
+  quality:
+    name: quality
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref || github.ref }}
+          persist-credentials: false
+          token: ${{ secrets.CI_REPO_READ_TOKEN || github.token }}
+
+      - name: Set up Go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: |
+            go.sum
+            go.mod
+
+      # GO_PRIVATE_TOKEN is used in this step only, before any code from the
+      # checkout runs (go mod download / go list / go install fetch and compile;
+      # nothing from the checkout is executed). Git reads the token from a
+      # credential helper defined in this step's environment, so it is never
+      # written to disk and the later steps (lint, tests: pull-request code)
+      # cannot read it.
+      - name: Download modules and tools (private module access)
+        env:
+          GO_PRIVATE_TOKEN: ${{ secrets.GO_PRIVATE_TOKEN }}
+          GIT_CONFIG_COUNT: '1'
+          GIT_CONFIG_KEY_0: credential.https://github.com.helper
+          GIT_CONFIG_VALUE_0: '!f() { test "$1" = get || exit 0; echo username=x-access-token; echo "password=${GO_PRIVATE_TOKEN}"; }; f'
+        run: |
+          set -euo pipefail
+          go mod download
+          go mod verify
+          # Warm the module cache for the later steps, which run with
+          # GOPROXY=off: tidy, every build tag and test, the go.mod tools
+          # (golangci-lint), metricslint (go run by the metrics tests) and the
+          # tools below (govulncheck at the version `make vuln-check` pins).
+          go mod tidy -diff >/dev/null || true
+          go list -deps -test ./... >/dev/null
+          go list -deps -test -tags=integration ./... >/dev/null
+          go list -deps tool github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon/v2/cmd/metricslint >/dev/null
+          go install golang.org/x/vuln/cmd/govulncheck@v1.11.0
+          go install github.com/yannh/kubeconform/cmd/kubeconform@v0.6.7
+
+      # From here on pull-request code runs: no credentials, no module fetch.
+      - name: Drop private module access
+        run: |
+          rm -f ~/.git-credentials
+          git config --global --unset-all credential.helper || true
+          {
+            echo "GOPROXY=off"
+            echo "GOFLAGS=-mod=readonly"
+            echo "GOTOOLCHAIN=local"
+          } >> "$GITHUB_ENV"
+
+      # Workflow files must use literal operators, not HTML entity encodings.
+      - name: Reject HTML-escaped operators in workflow files
+        run: |
+          if grep -REn '&(gt|lt|amp);' .github/workflows/ .github/scripts/; then
+            echo "::error::Workflow or script files contain HTML entities. Use literal operators instead."
+            exit 1
+          fi
+
+      - name: Format check
+        run: |
+          unformatted=$(gofmt -l .)
+          if [ -n "${unformatted}" ]; then
+            echo "${unformatted}" | while IFS= read -r f; do
+              echo "::error file=${f},title=Format check::Not formatted — run 'make fmt'"
+            done
+            exit 1
+          fi
+
+      - name: Tidy check
+        run: |
+          make tidy
+          if ! git diff --exit-code go.mod go.sum; then
+            echo "::error file=go.mod,title=Module drift::go.mod or go.sum is stale — run 'go mod tidy' and commit the result."
+            exit 1
+          fi
+
+      # Default build plus integration build tag.
+      - name: Vet
+        run: make vet
+
+      # golangci-lint pinned through go.mod's tool directive.
+      - name: Lint
+        run: make lint
+
+      # What an import rule cannot see: RLS-6 session-scoped GUC, OUTBOX-1
+      # isolation, raw SNS/SQS SDK, database access bypass, metric naming.
+      - name: Guards
+        run: |
+          bash .github/scripts/check-forbidden-events-bypass.sh
+          bash .github/scripts/check-events-platform.sh
+          bash .github/scripts/check-database-access.sh
+          bash .github/scripts/check-outbox-access.sh
+
+      # Static metric governance — naming rules and alert/runbook registry.
+      # (The live scrape via metricslint.sh requires a running service and
+      # runs locally via 'make metrics-lint'; skipped here if unreachable.)
+      - name: Metric naming standard
+        run: bash .github/scripts/check-metric-naming.sh
+
+      - name: Metrics registry lint (platform_* alert governance)
+        run: bash .github/scripts/metrics-registry-lint.sh
+
+      - name: Metrics scrape lint (advisory — skips if service not running)
+        run: bash .github/scripts/metricslint.sh
+
+      # Same scope as `make vuln-check`, with the binary installed above.
+      - name: Vulnerability check
+        run: |
+          if ! govulncheck ./cmd/... ./internal/... ./pkg/...; then
+            echo "::error file=go.mod,title=Vulnerability found::govulncheck reported vulnerabilities — run 'make vuln-check' locally for details."
+            exit 1
+          fi
+
+      # Floating base-image tags can be overwritten upstream; the FROM lines
+      # must be digest-pinned (make pin-base-images updates them).
+      - name: Dockerfile base images digest-pinned
+        run: |
+          if grep -E '^FROM [^ @]+:[^ @]+( AS .+)?$' Dockerfile; then
+            echo "::error file=Dockerfile,title=Unpinned base image::FROM lines must be digest-pinned (image:tag@sha256:...). Run 'make pin-base-images'."
+            exit 1
+          fi
+          echo "Dockerfile base images are digest-pinned."
+
+      - name: Set up Helm
+        uses: azure/setup-helm@b9e51907a09c216f16ebe8536097933489208112 # v4.3.0
+        with:
+          version: v3.21.4
+
+      # kubeconform was installed in the module download step.
+      - name: Install promtool
+        run: |
+          curl -sSL https://github.com/prometheus/prometheus/releases/download/v3.5.0/prometheus-3.5.0.linux-amd64.tar.gz \
+            | tar -xz --strip-components=1 -C /usr/local/bin prometheus-3.5.0.linux-amd64/promtool
+
+      # Helm lint --strict, kubeconform on base/dev/staging/prod values,
+      # promtool on alert rules, chart contract tests.
+      - name: Helm check
+        run: make helm-check
+
+      # Migrations are owned by notification-common and run by notification-api's
+      # Helm hook; this service must never contain migration SQL files.
+      - name: Check no migration SQL files in this repo (MIG-NO-EDIT)
+        run: |
+          if find internal/adapter/outbound/postgres/migrations -name "*.sql" 2>/dev/null | grep -q .; then
+            echo "::error file=internal/adapter/outbound/postgres/migrations,title=MIG-NO-EDIT::Migration SQL files found — migrations are owned by notification-common."
+            exit 1
+          fi
+          echo "MIG-NO-EDIT: no migration SQL files found. OK."
