@@ -323,5 +323,3 @@ require (
 )
 
 tool github.com/golangci/golangci-lint/v2/cmd/golangci-lint
-
-replace github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon/v2 => /Users/sharmila/bcbp-solutions/platforms/platform-gincommon
