@@ -18,7 +18,7 @@ command -v promtool >/dev/null || { echo "promtool is required"; exit 2; }
 
 fail=0
 for vf in "" values-dev.yaml values-staging.yaml values-prod.yaml; do
-  args=(--namespace notification)
+  args=(--namespace notification -f test/helm/testdata/values-pipeline.yaml)
   [[ -n "$vf" ]] && args+=(-f "$CHART/$vf")
   echo "── ${vf:-base}"
   helm lint --strict "$CHART" "${args[@]}" >/dev/null || { fail=1; helm lint --strict "$CHART" "${args[@]}"; }

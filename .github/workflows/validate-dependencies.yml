@@ -81,7 +81,11 @@ jobs:
           key: nvd-${{ github.run_id }}
           restore-keys: nvd-
 
+      # govulncheck (validate-quality) and Trivy stay the primary gates;
+      # this is advisory. continue-on-error so a runner OOM or NVD outage
+      # does not block the PR — the report artifact is always uploaded.
       - name: OWASP Dependency-Check
+        continue-on-error: true
         env:
           NVD_API_KEY: ${{ secrets.NVD_API_KEY }}
           GOPROXY: 'off'
