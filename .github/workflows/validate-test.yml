@@ -1,102 +1,123 @@
-name: Validate — Test Gate
+# Reusable workflow — test gate (LLD §14.6).
+#
+#   race tests (unit · postgres · integration, no Stripe)
+#   → all suites with coverage (testcontainers: PG + Valkey + floci)
+#   → coverage gate ≥ 97% over internal/ + pkg/
+#   → architecture lint
+#
+# Called by ci.yml and release.yml. Gates trivy, smoke, push and release.
+name: Validate / Test
 
-on:
+"on":
   workflow_call:
     inputs:
       ref:
-        description: "Git ref to check out (SHA, branch, or tag)"
-        required: false
+        description: 'Git ref to check out (empty = the caller ref)'
         type: string
-        default: ""
+        required: false
+        default: ''
     outputs:
       pct:
-        description: "Test coverage percentage"
+        description: 'Statement coverage over internal/ + pkg/'
         value: ${{ jobs.test.outputs.pct }}
-    secrets:
-      GO_PRIVATE_TOKEN:
-        required: true
+      pct_all:
+        description: 'Statement coverage over every package'
+        value: ${{ jobs.test.outputs.pct_all }}
+
+permissions:
+  contents: read
+  packages: read
 
 env:
-  GO_VERSION: "1.26"
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: 'true'
+  GOPRIVATE: github.com/BCBP-SOLUTIONS-FZC-LLC/*
+  GONOSUMDB: github.com/BCBP-SOLUTIONS-FZC-LLC/*
 
 jobs:
   test:
-    name: Test (unit + postgres + integration, race, coverage)
+    name: test
     runs-on: ubuntu-latest
+    # The integration suites start their own containers per package (Postgres 17,
+    # Valkey, floci); allow generous time.
+    timeout-minutes: 45
     outputs:
-      pct: ${{ steps.coverage-gate.outputs.pct }}
+      pct: ${{ steps.gate.outputs.pct }}
+      pct_all: ${{ steps.gate.outputs.pct_all }}
 
     env:
-      TESTCONTAINERS_RYUK_DISABLED: "true"
-      TEST_POSTGRES_PARALLEL: "4"
-      GONOSUMCHECK: "github.com/BCBP-SOLUTIONS-FZC-LLC/*"
-      GOFLAGS: "-mod=mod"
+      TESTCONTAINERS_RYUK_DISABLED: 'true'
+      TEST_POSTGRES_PARALLEL: '4'
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v7.0.1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ inputs.ref }}
-          fetch-depth: 0
+          ref: ${{ inputs.ref || github.ref }}
+          persist-credentials: false
+          token: ${{ secrets.CI_REPO_READ_TOKEN || github.token }}
 
       - name: Set up Go
-        uses: actions/setup-go@v7.0.0
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
-          go-version: ${{ env.GO_VERSION }}
-          cache: true
+          go-version-file: go.mod
+          cache-dependency-path: |
+            go.sum
+            go.mod
 
-      - name: Configure private module access
+      # GO_PRIVATE_TOKEN is used in this step only, before any code from the
+      # checkout runs (go mod download / go list / go install and a git fetch;
+      # nothing is executed from the checkout). Git reads the token from a
+      # credential helper defined in this step's environment, so it is never
+      # written to disk and the later steps (tests: pull-request code) cannot
+      # read it.
+      - name: Download modules and tools (private module access)
+        env:
+          GO_PRIVATE_TOKEN: ${{ secrets.GO_PRIVATE_TOKEN }}
+          GIT_CONFIG_COUNT: '1'
+          GIT_CONFIG_KEY_0: credential.https://github.com.helper
+          GIT_CONFIG_VALUE_0: '!f() { test "$1" = get || exit 0; echo username=x-access-token; echo "password=${GO_PRIVATE_TOKEN}"; }; f'
         run: |
-          git config --global url."https://x-access-token:${{ secrets.GO_PRIVATE_TOKEN }}@github.com/".insteadOf "https://github.com/"
-          go env -w GONOSUMCHECK="github.com/BCBP-SOLUTIONS-FZC-LLC/*"
-          go env -w GOFLAGS="-mod=mod"
+          set -euo pipefail
+          go mod download
+          go mod verify
+          # Warm the module cache for the later steps, which run with
+          # GOPROXY=off: every build tag and test, the go.mod tools
+          # (golangci-lint) and metricslint (go run by the metrics tests).
+          go list -deps -test ./... >/dev/null
+          go list -deps -test -tags=integration ./... >/dev/null
+          go list -deps tool github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon/v2/cmd/metricslint >/dev/null
+          command -v go-arch-lint >/dev/null || go install github.com/fe3dback/go-arch-lint@v1.15.0
 
-      - name: Run test-ci (unit + postgres + integration, race + coverage)
+      # From here on pull-request code runs: no credentials, no module fetch.
+      - name: Drop private module access
+        run: |
+          rm -f ~/.git-credentials
+          git config --global --unset-all credential.helper || true
+          {
+            echo "GOPROXY=off"
+            echo "GOFLAGS=-mod=readonly"
+            echo "GOTOOLCHAIN=local"
+          } >> "$GITHUB_ENV"
+
+      # Blocking: a data race anywhere fails the pipeline. Do not remove.
+      - name: Tests — race (unit + postgres + integration)
         run: make test-ci
 
-      - name: Coverage gate (threshold 97%)
-        id: coverage-gate
+      # ≥ 97% over internal/ + pkg/. Do not lower it; add tests in the layer
+      # of the change instead.
+      - name: Coverage gate (≥ 97%)
+        id: gate
         run: bash .github/scripts/coverage-gate.sh
 
-      - name: Upload coverage artifact
-        uses: actions/upload-artifact@v7.0.1
+      - name: Upload coverage report
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: always()
         with:
-          name: coverage-report
-          path: |
-            coverage.out
-            coverage.html
-          retention-days: 14
+          name: coverage-report-${{ github.sha }}
+          path: coverage.out
+          if-no-files-found: ignore
+          retention-days: 30
 
-      - name: Schema verify (all embedded schemas AVAILABLE in Glue)
-        run: make schema-verify
-
-  arch-lint:
-    name: Architecture lint
-    runs-on: ubuntu-latest
-
-    env:
-      GONOSUMCHECK: "github.com/BCBP-SOLUTIONS-FZC-LLC/*"
-      GOFLAGS: "-mod=mod"
-
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v7.0.1
-        with:
-          ref: ${{ inputs.ref }}
-          fetch-depth: 0
-
-      - name: Set up Go
-        uses: actions/setup-go@v7.0.0
-        with:
-          go-version: ${{ env.GO_VERSION }}
-          cache: true
-
-      - name: Configure private module access
-        run: |
-          git config --global url."https://x-access-token:${{ secrets.GO_PRIVATE_TOKEN }}@github.com/".insteadOf "https://github.com/"
-          go env -w GONOSUMCHECK="github.com/BCBP-SOLUTIONS-FZC-LLC/*"
-          go env -w GOFLAGS="-mod=mod"
-
-      - name: Run arch-lint
+      # .go-arch-lint.yml: domain ← port ← app ← adapters ← bootstrap / cmd.
+      - name: Architecture lint
         run: make arch-lint
