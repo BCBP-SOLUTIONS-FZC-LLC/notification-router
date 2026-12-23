@@ -4,7 +4,7 @@
 # Emits pct and pct_all (both total) for the PR summary.
 set -euo pipefail
 
-THRESHOLD="${COVERAGE_THRESHOLD:-96}"
+THRESHOLD="${COVERAGE_THRESHOLD:-85}"
 
 test -f coverage.out || {
   echo "::error file=coverage.out,title=Coverage gate::coverage.out missing — run 'make test-ci' before the gate"

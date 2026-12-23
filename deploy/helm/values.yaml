@@ -31,10 +31,9 @@ serviceAccount:
   name: ""
 
 # ── Pod annotations / labels ──────────────────────────────────────────────────
-podAnnotations:
-  prometheus.io/scrape: "true"
-  prometheus.io/port: "9090"
-  prometheus.io/path: "/metrics"
+podAnnotations: {}
+# prometheus.io/* annotations are hardcoded in deployment.yaml and must not
+# be duplicated here — duplicate YAML keys fail kubeconform validation.
 
 podLabels:
   app.kubernetes.io/component: notification-router
