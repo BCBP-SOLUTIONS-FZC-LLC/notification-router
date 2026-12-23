@@ -16,6 +16,7 @@ exclude:
   - scripts
   - deploy
   - tools
+  - api
 
 excludeFiles:
   - '.*_test\.go$'
@@ -70,10 +71,12 @@ components:
       - internal/adapter/outbound/postgres
       - internal/adapter/outbound/valkey
       - internal/adapter/outbound/eventbus
-      - internal/adapter/outbound/iamclient
-      - internal/adapter/outbound/userprofileclient
-      - internal/adapter/outbound/tenderclient
-      - internal/adapter/outbound/billingclient
+      - internal/adapter/outbound/iamorgm
+      - internal/adapter/outbound/userprofile
+      - internal/adapter/outbound/tender
+      - internal/adapter/outbound/billing
+      - internal/adapter/outbound/httpx
+      - internal/adapter/outbound/metrics
 
   # Test-only export companion: re-exports private valkey helpers
   # (keyType, logKeys, cacheErr) for the test/unit/cache_test.go suite.
@@ -106,9 +109,12 @@ deps:
       - requestctx
       - observability
 
-  # requestctx: no internal deps.
+  # requestctx: depends on port for port.WithTenant (RLS-6 GUC helper).
+  # This is the intentional cross-layer dependency documented in guc.go.
   requestctx:
     anyVendorDeps: true
+    mayDependOn:
+      - port
 
   # eventschema: pure embedded assets, no internal deps.
   eventschema:
