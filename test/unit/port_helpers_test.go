@@ -342,8 +342,7 @@ func TestSlogStyleLogger_ContextMethodsDelegateCorrectly(t *testing.T) {
 }
 
 func TestSlogStyleLogger_TraceExtractorAddsTraceID(t *testing.T) {
-	t.Parallel()
-
+	// No t.Parallel() — SetTraceExtractor mutates global state.
 	const traceID = "trace-abc-123"
 	port.SetTraceExtractor(func(_ context.Context) string { return traceID })
 	t.Cleanup(func() { port.SetTraceExtractor(nil) })
@@ -360,8 +359,7 @@ func TestSlogStyleLogger_TraceExtractorAddsTraceID(t *testing.T) {
 }
 
 func TestSlogStyleLogger_TraceExtractorEmptyIDNotAdded(t *testing.T) {
-	t.Parallel()
-
+	// No t.Parallel() — SetTraceExtractor mutates global state.
 	port.SetTraceExtractor(func(_ context.Context) string { return "" })
 	t.Cleanup(func() { port.SetTraceExtractor(nil) })
 
@@ -376,8 +374,7 @@ func TestSlogStyleLogger_TraceExtractorEmptyIDNotAdded(t *testing.T) {
 }
 
 func TestSlogStyleLogger_PlainCallNoTraceID(t *testing.T) {
-	t.Parallel()
-
+	// No t.Parallel() — SetTraceExtractor mutates global state.
 	// Even with a trace extractor installed, plain (non-Context) calls must
 	// not add trace_id.
 	port.SetTraceExtractor(func(_ context.Context) string { return "some-trace" })
