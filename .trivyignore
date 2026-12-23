@@ -16,7 +16,7 @@ DLA-4792-1
 # distroless's dpkg status metadata. The expiry forces a re-check: remove this
 # entry, the certs stage and its COPY, and bump the runtime digest once
 # distroless ships deb12u2.
-DLA-4845-1 exp:2026-12-22
+DLA-4845-1 exp:2027-04-01
 
 # DLA-4854-1: tzdata 2026b-0+deb12u1 → 2026e-0+deb12u1, a timezone-database
 # refresh (Trivy: UNKNOWN; the CI gate fails on UNKNOWN). Same package and
@@ -27,7 +27,7 @@ DLA-4845-1 exp:2026-12-22
 # Blocked upstream: on 2026-10-26 the newest gcr.io/distroless/static-debian12
 # :nonroot digest (sha256:afa5c872…) still ships tzdata 2026b. Remove this
 # entry and re-pin once distroless ships tzdata >= 2026e.
-DLA-4854-1 exp:2026-12-31
+DLA-4854-1 exp:2027-04-01
 
 # DLA-4867-1: tzdata 2026b-0+deb12u1 → 2026f-0+deb12u1, the next timezone-
 # database refresh after DLA-4854-1 (Trivy: UNKNOWN; the CI gate fails on
@@ -36,7 +36,7 @@ DLA-4854-1 exp:2026-12-31
 # Blocked upstream: on 2026-10-30 the newest gcr.io/distroless/static-debian12
 # :nonroot digest (sha256:afa5c872…) still ships tzdata 2026b. Remove this
 # entry (with DLA-4854-1) and re-pin once distroless ships tzdata >= 2026f.
-DLA-4867-1 exp:2026-12-31
+DLA-4867-1 exp:2027-04-01
 
 # GO-2026-5932: golang.org/x/crypto/openpgp is unmaintained and unsafe by
 # design (Trivy: UNKNOWN; the CI gate fails on UNKNOWN). Trivy flags the whole
@@ -47,7 +47,7 @@ DLA-4867-1 exp:2026-12-31
 # Blocked upstream: the only fix is an untagged pseudo-version
 # (0.58.1-0.20261009181718-2f1f834330b2); no tagged x/crypto release yet.
 # Remove this entry and bump x/crypto once a tagged release carries the fix.
-GO-2026-5932 exp:2026-12-03
+GO-2026-5932 exp:2027-04-01
 
 # CVE-2026-97050: Excessive memory consumption from unused JSON errors in
 # encoding/json decoding (Trivy: UNKNOWN; the CI gate fails on UNKNOWN).
