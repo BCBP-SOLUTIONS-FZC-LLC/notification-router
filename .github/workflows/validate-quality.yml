@@ -128,9 +128,17 @@ jobs:
           bash .github/scripts/check-database-access.sh
           bash .github/scripts/check-outbox-access.sh
 
-      # Enterprise Platform Observability Standard.
-      - name: Observability standard (metrics-lint)
-        run: make metrics-lint
+      # Static metric governance — naming rules and alert/runbook registry.
+      # (The live scrape via metricslint.sh requires a running service and
+      # runs locally via 'make metrics-lint'; skipped here if unreachable.)
+      - name: Metric naming standard
+        run: bash .github/scripts/check-metric-naming.sh
+
+      - name: Metrics registry lint (platform_* alert governance)
+        run: bash .github/scripts/metrics-registry-lint.sh
+
+      - name: Metrics scrape lint (advisory — skips if service not running)
+        run: bash .github/scripts/metricslint.sh
 
       # Same scope as `make vuln-check`, with the binary installed above.
       - name: Vulnerability check
