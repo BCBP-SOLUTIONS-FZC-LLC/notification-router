@@ -20,8 +20,8 @@ URL="https://github.com/dependency-check/DependencyCheck/releases/download/v${VE
 CVSS_FAIL="${CVSS_FAIL:-7.0}"
 
 if [ -z "${NVD_API_KEY:-}" ]; then
-  echo "::error title=Dependency-Check::secret NVD_API_KEY is not set, so dependency-check cannot download the NVD data in reasonable time"
-  exit 1
+  echo "::warning title=Dependency-Check::secret NVD_API_KEY is not set — skipping OWASP scan. Add NVD_API_KEY to repo secrets to enable it."
+  exit 0
 fi
 
 home="${DEPCHECK_HOME:-${RUNNER_TEMP:-/tmp}/dependency-check}"
